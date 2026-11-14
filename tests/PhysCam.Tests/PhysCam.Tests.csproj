@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Stand-alone checks of the camera mathematics. Runs outside Rhino: only RhinoCommon value types are used.
+       Run with: dotnet run (from tests/PhysCam.Tests) -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <NoWarn>NU1701</NoWarn>
+    <RhinoCommonPath Condition="'$(RhinoCommonPath)' == '' And $([MSBuild]::IsOSPlatform('OSX'))">/Applications/Rhino 8.app/Contents/Frameworks/RhCore.framework/Versions/A/Resources/RhinoCommon.dll</RhinoCommonPath>
+    <RhinoCommonPath Condition="'$(RhinoCommonPath)' == ''">C:\Program Files\Rhino 8\System\RhinoCommon.dll</RhinoCommonPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\PhysCam\Model\*.cs" Link="Model\%(Filename)%(Extension)" />
+    <Reference Include="RhinoCommon">
+      <HintPath>$(RhinoCommonPath)</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

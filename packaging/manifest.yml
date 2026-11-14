@@ -1,0 +1,18 @@
+---
+name: PhysCam
+version: 0.9.0-beta
+authors:
+- adpchrgruber
+description: Persistent physical cameras next to your Named Views, with focal length, sensor, lens shift, auto-verticals (two-point perspective), real near/far clipping and an exact Rhino Render frame.
+url: https://github.com/adpchrgruber/PhysCam_rh8
+keywords:
+- camera
+- physical-camera
+- lens-shift
+- two-point-perspective
+- named-views
+- clipping
+- render
+- architecture
+platform: any
+icon: icon.png

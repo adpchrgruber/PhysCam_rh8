@@ -1,0 +1,20 @@
+# Build output
+bin/
+obj/
+# Staging for the .yak (the built .yak in dist/ is committed)
+dist/stage/
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# OS
+.DS_Store
+*.log
+
+# Glyph source art (kept local; contains local paths)
+camera_icon.3dm
+camera_icon_wireframe.dxf

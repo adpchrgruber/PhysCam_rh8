@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- PhysCam panel / plug-in icon: original flat side-view camera with a lens hood opening into a view frustum. -->
+  <path d="M21 12.2 L30 7.5 V26.5 L21 21.8 Z" fill="#6AAEF5"/>
+  <rect x="5.5" y="5" width="8" height="5.5" rx="1.6" fill="#1F5FB8"/>
+  <rect x="1.5" y="9" width="20" height="16" rx="3.4" fill="#2F80E6"/>
+  <rect x="16.4" y="11.2" width="3" height="1.9" rx="0.8" fill="#B9DBFF"/>
+  <circle cx="11" cy="17" r="5.4" fill="#FFFFFF"/>
+  <circle cx="11" cy="17" r="3.5" fill="#1C4F9C"/>
+  <circle cx="9.7" cy="15.7" r="1.05" fill="#FFFFFF"/>
+</svg>
