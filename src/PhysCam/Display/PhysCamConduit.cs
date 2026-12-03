@@ -129,8 +129,10 @@ namespace PhysCam.Display
             if (box.IsValid) e.IncludeBoundingBox(box);
         }
 
-        /// <summary>Viewports whose oblique shear was pushed in this frame (popped again in PostDrawObjects).</summary>
+        /// <summary>Viewports whose oblique shear was pushed for the object pass (popped again in PostDrawObjects).</summary>
         readonly System.Collections.Generic.HashSet<Guid> _shearPushed = new System.Collections.Generic.HashSet<Guid>();
+        /// <summary>Viewports whose shear was pushed again for the selection-highlight pass (popped in DrawOverlay).</summary>
+        readonly System.Collections.Generic.HashSet<Guid> _highlightShearPushed = new System.Collections.Generic.HashSet<Guid>();
 
         /// <summary>The oblique camera a viewport looks through, or null.</summary>
         static CameraRecord ObliqueCameraOf(RhinoDoc doc, RhinoViewport viewport)
@@ -149,6 +151,8 @@ namespace PhysCam.Display
         /// </summary>
         protected override void PreDrawObjects(DrawEventArgs e)
         {
+            // A frame that ended without DrawOverlay must not leave its highlight shear on the stack.
+            if (_highlightShearPushed.Remove(e.Viewport.Id)) e.Display.PopModelTransform();
             CameraRecord r = ObliqueCameraOf(e.RhinoDoc, e.Viewport);
             if (r == null) return;
             Transform shear = CameraSolver.Solve(r).ObliqueShear();
@@ -233,6 +237,15 @@ namespace PhysCam.Display
 
         protected override void DrawForeground(DrawEventArgs e)
         {
+            // Rhino draws the highlight of selected objects after DrawForeground (verified order: PreDrawObjects,
+            // objects, PostDrawObjects, DrawForeground, selected objects, DrawOverlay): shear them too. 2D drawing below
+            // is in screen coordinates and not affected by the model transform.
+            CameraRecord oblique = ObliqueCameraOf(e.RhinoDoc, e.Viewport);
+            if (oblique != null && !_highlightShearPushed.Contains(e.Viewport.Id))
+            {
+                e.Display.PushModelTransform(CameraSolver.Solve(oblique).ObliqueShear());
+                _highlightShearPushed.Add(e.Viewport.Id);
+            }
             if (SuppressOverlays) return;
             CameraStore store = StoreOf(e.RhinoDoc);
             if (store == null || !store.ShowSafeFrame) return;
@@ -291,6 +304,11 @@ namespace PhysCam.Display
             if (exceeds)
                 e.Display.Draw2dText("Rendered frame is larger than this viewport (red edges): resize the viewport closer to "
                     + r.OutputWidth + " x " + r.OutputHeight + " to see all of it.", cut, new Point2d(left + 8, noteY), false, 12);
+        }
+
+        protected override void DrawOverlay(DrawEventArgs e)
+        {
+            if (_highlightShearPushed.Remove(e.Viewport.Id)) e.Display.PopModelTransform();
         }
 
         /// <summary>

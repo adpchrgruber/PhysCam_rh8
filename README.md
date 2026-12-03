@@ -1,6 +1,6 @@
 # PhysCam
 
-PhysCam is a Rhino 8 plug-in that adds persistent physical/architectural camera objects. It is an additional camera workflow; it does not replace Named Views. A PhysCam stores position, target, focal length, sensor, lens shift, output size and optional V-Ray settings in the document, shows itself in the model as a glyph, target point and frustum, and can look through itself in a viewport.
+PhysCam is a plug-in for Rhino 8 and Rhino 9 that adds persistent physical/architectural camera objects. It is an additional camera workflow; it does not replace Named Views. A PhysCam stores position, target, focal length, sensor, lens shift, output size and optional V-Ray settings in the document, shows itself in the model as a glyph, target point and frustum, and can look through itself in a viewport.
 
 ## Features
 
@@ -25,21 +25,25 @@ Targets `net7.0` and `net48`. Output: `src/PhysCam/bin/Release/<tfm>/PhysCam.rhp
 
 ## Install
 
-**Package (recommended).** PhysCam ships as a Rhino 8 Package Manager (Yak) package that contains both builds (`net7.0` for Mac and Windows, `net48` for Windows in .NET Framework mode):
+**Package (recommended).** PhysCam ships as one Rhino Package Manager (Yak) package for **Rhino 8 and Rhino 9**. It contains both builds (`net7.0` for Mac and Windows, `net48` for Windows in .NET Framework mode); Rhino 9 (9.1, .NET 10) loads the `net7.0` build. PhysCam also compiles cleanly against Rhino 9's RhinoCommon, with no obsolete-API warnings.
 
 ```
 packaging/build-yak.sh
 ```
 
-This builds Release, runs the tests and writes `dist/physcam-<version>-rh8_0-any.yak`. Install it by dragging the `.yak` onto a Rhino 8 window, or from a terminal with Rhino's own `yak`:
+This builds Release, runs the tests and writes `dist/physcam-<version>-rh8_0-any.yak`. Install it by dragging the `.yak` onto a Rhino 8 or Rhino 9 window, or from a terminal with that Rhino's own `yak`:
 
 ```
 "/Applications/Rhino 8.app/Contents/Resources/bin/yak" install --source "$PWD/dist" physcam
 ```
 
-It lands in `~/Library/Application Support/McNeel/Rhinoceros/packages/8.0/PhysCam/<version>/` (Windows: `%APPDATA%\McNeel\Rhinoceros\packages\8.0\`), and Rhino loads it on the next start. Remove it with `yak uninstall physcam` or in `PackageManager`. The version comes from `packaging/manifest.yml`; the build script refuses to run if it differs from `<Version>` in `PhysCam.csproj`. Publishing to the public Rhino package server (`yak login`, `yak push`) is a separate, manual step.
+```
+"/Applications/Rhino 9.app/Contents/Resources/bin/yak" install --source "$PWD/dist" physcam
+```
 
-**Development build.** Drag `src/PhysCam/bin/Release/net7.0/PhysCam.rhp` into a Rhino 8 window, or load it with `PlugInManager`. Do not keep both: the package and a registered development build share one plug-in id, so remove one of them in `PlugInManager` / `PackageManager` first.
+It lands in `~/Library/Application Support/McNeel/Rhinoceros/packages/8.0/PhysCam/<version>/` (`packages/9.0/` for Rhino 9; Windows: `%APPDATA%\McNeel\Rhinoceros\packages\8.0\` or `9.0\`), and Rhino loads it on the next start. Remove it with `yak uninstall physcam` or in `PackageManager`. The version comes from `packaging/manifest.yml`; the build script refuses to run if it differs from `<Version>` in `PhysCam.csproj`. Publishing to the public Rhino package server (`yak login`, `yak push`) is a separate, manual step.
+
+**Development build.** Drag `src/PhysCam/bin/Release/net7.0/PhysCam.rhp` into a Rhino 8 or 9 window, or load it with `PlugInManager`. Do not keep both: the package and a registered development build share one plug-in id, so remove one of them in `PlugInManager` / `PackageManager` first.
 
 ## Tests
 
@@ -199,13 +203,13 @@ Data is stored as plug-in document data (`src/PhysCam/Data/StoreSerializer.cs`):
 - Rhino's `NamedViewTable.Add(ViewInfo)` ignores edited projections in Rhino 8.37, so PhysCam writes Named Views by briefly applying the projection to the active viewport and restoring it.
 - Rhino has no reliable Named View change/rename event, so sync state is evaluated on demand.
 - Manual near/far clipping only applies in viewports that currently look through the camera (and in renders of those views). A Named View restored from Rhino's panel is not clipped. See "Clipping".
-- Oblique is a viewport preview: Rhino Render renders the orthographic view, and picking in the oblique camera view uses the unsheared geometry. Whether selection highlighting follows the shear was not tested.
+- Oblique is a viewport preview: Rhino Render renders the orthographic view, and picking in the oblique camera view uses the unsheared geometry. Selected objects are highlighted at their sheared positions, but the gumball is drawn at the unsheared position.
 - Equirectangular panoramas come from viewport captures (display modes), not from Rhino Render.
 - Rhino 7 is not supported: PhysCam uses Rhino 8 APIs (Named View ids, clipping-plane depth, export of selected objects, the panel icon); a trial compile against RhinoCommon 7 lists 20 gaps.
 - A Named View restored from Rhino's own panel shows the same frame, but the viewport is not tracked as a "camera view" (no safe-frame overlay, helpers stay visible) unless activated from PhysCam.
 - Undo does not restore Named Views.
 - Viewports looking through a camera are not re-attached after undo.
-- Tested live on Rhino 8.37 for Mac: persistence and import/export, undo/redo, locked layers, helper hiding in camera views, Rhino Render framing and manual clipping; in 0.10: all five projections, the eye height lock (including through blocks), guides, overlay and 360° exports, layout details with clipping.
+- Tested live on Rhino 8.37 and Rhino 9.1 (WIP, .NET 10) for Mac. Rhino 9 got the same 0.10 checks: projections (oblique view stays attached), eye height lock through a block, manual clipping in the viewport and in Rhino Render, layout details with clipping, overlay and 360° exports, and importing a camera from a metre file into a millimetre document (scaled). Rhino 8.37 for Mac in detail: persistence and import/export, undo/redo, locked layers, helper hiding in camera views, Rhino Render framing and manual clipping; in 0.10: all five projections, the eye height lock (including through blocks), guides, overlay and 360° exports, layout details with clipping.
 - The Windows build has not yet been tested in Rhino (only Mac).
 - Rhino Render does not reproduce horizontal lens shift (the image renders about 1.3x wider at +15 % shift) or vertical shift on a pitched or rolled camera (it renders inverted). PhysCam warns in these cases. See "Rendering with Rhino Render".
 - Rhino Render frames are larger than the viewport when the viewport aspect is far from the output aspect; resize the viewport toward the output aspect.

@@ -6,6 +6,7 @@ authors:
 description: Persistent physical cameras next to your Named Views - perspective, two-point, orthographic, oblique and 360° projections, lens shift, eye height lock, composition guides, real near/far clipping, layout details and an exact Rhino Render frame.
 url: https://github.com/adpchrgruber/PhysCam_rh8
 keywords:
+- rhino9
 - camera
 - physical-camera
 - lens-shift

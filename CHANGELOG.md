@@ -17,7 +17,9 @@
   frame, guides and clipping.
 - `PhysCamProjection`; Match View / New from a parallel view gives an orthographic camera.
 - Fixed: camera frustums were drawn on the paper of layout pages.
-- Verified on Rhino 8.37 for Mac; Rhino 7 is not supported (see README).
+- **Rhino 9**: the same package installs and runs in Rhino 9.1 (.NET 10); all 0.10 features
+  were verified there as well as in Rhino 8.37 (Mac). Rhino 7 is not supported (see README).
+- Oblique view: selected objects are highlighted at their sheared positions.
 
 ## 0.9.0-beta — 2026-11-14
 
