@@ -14,7 +14,7 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <Version>0.9.0-beta</Version>
+    <Version>0.10.0-beta</Version>
     <Title>PhysCam</Title>
     <Company>adpchrgruber</Company>
     <Description>Persistent physical / architectural camera objects for Rhino 8.</Description>

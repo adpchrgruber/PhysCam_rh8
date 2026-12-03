@@ -25,6 +25,8 @@ namespace PhysCam.Views
         {
             public Guid CameraId;
             public uint DocSerial;
+            /// <summary>The Layout detail whose viewport this is; empty for a model viewport.</summary>
+            public Guid DetailId;
             public Size Size;
             public FramePose Applied;   // viewport pose read back right after applying
         }
@@ -69,6 +71,43 @@ namespace PhysCam.Views
             return _through.Where(kv => kv.Value.CameraId == cameraId && kv.Value.DocSerial == docSerial).Select(kv => kv.Key).ToList();
         }
 
+        /// <summary>True when <paramref name="viewportId"/> is a live model viewport or Layout detail viewport of the document.</summary>
+        public static bool IsLiveViewport(RhinoDoc doc, Guid viewportId)
+        {
+            if (doc == null) return false;
+            if (doc.Views.Any(v => v.ActiveViewport.Id == viewportId)) return true;
+            ThroughState st;
+            if (_through.TryGetValue(viewportId, out st) && st.DetailId != Guid.Empty)
+            {
+                var detail = doc.Objects.FindId(st.DetailId) as DetailViewObject;
+                return detail != null && !detail.IsDeleted;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Finds the viewport a tracked camera view lives in: a model view, or a Layout detail (then
+        /// <paramref name="detail"/> is set). <paramref name="owner"/> is the view to redraw.
+        /// </summary>
+        static bool TryResolve(RhinoDoc doc, Guid viewportId, ThroughState st, out RhinoViewport vp, out DetailViewObject detail, out RhinoView owner)
+        {
+            vp = null; detail = null; owner = null;
+            if (doc == null) return false;
+            if (st.DetailId == Guid.Empty)
+            {
+                owner = doc.Views.FirstOrDefault(v => v.ActiveViewport.Id == viewportId);
+                vp = owner == null ? null : owner.ActiveViewport;
+                return vp != null;
+            }
+            detail = doc.Objects.FindId(st.DetailId) as DetailViewObject;
+            if (detail == null || detail.IsDeleted) return false;
+            vp = detail.Viewport;
+            if (vp == null || vp.Id != viewportId) return false;
+            foreach (RhinoPageView page in doc.Views.GetPageViews())
+                if (page.GetDetailViews().Any(d => d.Id == st.DetailId)) { owner = page; break; }
+            return owner != null;
+        }
+
         /// <summary>Stops tracking a camera view; its clipping planes are updated on the next idle.</summary>
         static void Remove(Guid viewportId)
         {
@@ -80,7 +119,7 @@ namespace PhysCam.Views
 
         // ------------------------------------------------------------------ building projections
 
-        /// <summary>Builds a perspective ViewportInfo for the camera, fitted to a view of the given aspect (width / height).</summary>
+        /// <summary>Builds the camera's ViewportInfo (perspective, two-point or parallel), fitted to a view of the given aspect (width / height).</summary>
         public static ViewportInfo BuildViewportInfo(CameraRecord r, SolvedCamera s, double viewAspect, Size screenPort)
         {
             double l, rt, b, t;
@@ -93,6 +132,20 @@ namespace PhysCam.Views
             CameraSolver.AutoClipDistances(s.TargetDistance, out near, out far);
 
             var vi = new ViewportInfo();
+            if (s.IsParallel)
+            {
+                // Orthographic / oblique: frame extents are model units. The oblique shear is drawn by PhysCamConduit.
+                vi.ChangeToParallelProjection(true);
+                vi.SetCameraLocation(s.Location);
+                vi.SetCameraDirection(s.Forward * s.TargetDistance);
+                vi.SetCameraUp(s.Up);
+                vi.UnlockFrustumSymmetry();
+                vi.SetFrustum(l, rt, b, t, near, far);
+                if (screenPort.Width > 0 && screenPort.Height > 0)
+                    vi.ScreenPort = new Rectangle(0, 0, screenPort.Width, screenPort.Height);
+                vi.TargetPoint = s.Location + s.Forward * s.TargetDistance;
+                return vi;
+            }
             vi.ChangeToPerspectiveProjection(s.TargetDistance, false, 50.0);
             vi.SetCameraLocation(s.Location);
             vi.SetCameraDirection(s.Forward * s.TargetDistance);
@@ -126,12 +179,17 @@ namespace PhysCam.Views
         public static FramePose PoseFromViewportInfo(ViewportInfo vi, double outputAspect)
         {
             var pose = new FramePose();
-            if (vi == null || !vi.IsValid || !vi.IsPerspectiveProjection) return pose;
+            if (vi == null || !vi.IsValid) return pose;
+            bool parallel = vi.IsParallelProjection;
+            if (!parallel && !vi.IsPerspectiveProjection) return pose;
             double l, r, b, t, n, f;
-            if (!vi.GetFrustum(out l, out r, out b, out t, out n, out f) || !(n > 0)) return pose;
-            double il = l / n, ir = r / n, ib = b / n, it = t / n;
+            if (!vi.GetFrustum(out l, out r, out b, out t, out n, out f)) return pose;
+            double k = 1.0;   // parallel frusta are already in model units
+            if (!parallel) { if (!(n > 0)) return pose; k = n; }
+            double il = l / k, ir = r / k, ib = b / k, it = t / k;
             if (outputAspect > 0)
-                CameraSolver.RenderRegion(l / n, r / n, b / n, t / n, outputAspect, out il, out ir, out ib, out it);
+                CameraSolver.RenderRegion(l / k, r / k, b / k, t / k, outputAspect, out il, out ir, out ib, out it);
+            pose.Parallel = parallel;
             pose.Location = vi.CameraLocation;
             Vector3d dir = -vi.CameraZ;   // CameraZ points from the scene towards the camera
             Vector3d up = vi.CameraY;
@@ -175,10 +233,10 @@ namespace PhysCam.Views
 
         // ------------------------------------------------------------------ viewport -> camera
 
-        /// <summary>Sets a record from the current projection of a viewport. Returns false for parallel views.</summary>
+        /// <summary>Sets a record from the current projection of a viewport. A parallel view gives an orthographic camera.</summary>
         public static bool ReadFromViewport(RhinoViewport vp, CameraRecord r)
         {
-            if (vp == null || !vp.IsPerspectiveProjection) return false;
+            if (vp == null || !(vp.IsPerspectiveProjection || vp.IsParallelProjection)) return false;
             var vi = new ViewportInfo(vp);
             FramePose pose = PoseFromViewportInfo(vi, r.OutputAspect);
             if (!pose.IsValid) return false;
@@ -194,13 +252,46 @@ namespace PhysCam.Views
         {
             if (view == null) return false;
             RhinoViewport vp = view.ActiveViewport;
-            if (!Apply(store, vp, r)) return false;
+            if (!Apply(store, vp, r, null)) return false;
             view.Redraw();
             return true;
         }
 
-        static bool Apply(CameraStore store, RhinoViewport vp, CameraRecord r)
+        /// <summary>
+        /// The Layout detail a page view's camera should go to: the active detail (double-clicked into), else the only
+        /// selected detail on that page. Null when there is none (the page itself cannot look through a camera).
+        /// </summary>
+        public static DetailViewObject TargetDetail(RhinoPageView page)
         {
+            if (page == null) return null;
+            DetailViewObject[] details = page.GetDetailViews() ?? new DetailViewObject[0];
+            if (page.ActiveDetailId != Guid.Empty)
+            {
+                DetailViewObject active = details.FirstOrDefault(d => d.Id == page.ActiveDetailId);
+                if (active != null) return active;
+            }
+            DetailViewObject[] selected = details.Where(d => d.IsSelected(false) > 0).ToArray();
+            return selected.Length == 1 ? selected[0] : null;
+        }
+
+        /// <summary>Applies the camera to a perspective or parallel Layout detail and tracks it as a camera view.</summary>
+        public static bool LookThroughDetail(CameraStore store, RhinoPageView page, DetailViewObject detail, CameraRecord r, out string message)
+        {
+            message = null;
+            if (page == null || detail == null) { message = "Double-click into a detail on the layout, or select one detail, then Look Through."; return false; }
+            if (detail.DetailGeometry != null && detail.DetailGeometry.IsProjectionLocked)
+            {
+                message = "The detail \"" + (detail.Attributes.Name ?? "") + "\" is locked. Unlock it to look through a camera.";
+                return false;
+            }
+            if (!Apply(store, detail.Viewport, r, detail)) { message = "Rhino did not accept the camera projection for this detail."; return false; }
+            page.Redraw();
+            return true;
+        }
+
+        static bool Apply(CameraStore store, RhinoViewport vp, CameraRecord r, DetailViewObject detail)
+        {
+            if (vp == null) return false;
             Size size = vp.Size;
             if (size.Width <= 0 || size.Height <= 0) return false;
             SolvedCamera s = CameraSolver.Solve(r);
@@ -210,6 +301,12 @@ namespace PhysCam.Views
             try
             {
                 if (!vp.SetViewProjection(vi, true)) return false;
+                if (detail != null)
+                {
+                    // A detail keeps its projection only once it is committed to the object.
+                    detail.CommitViewportChanges();
+                    vp = detail.Viewport;
+                }
             }
             finally { _busy = false; }
 
@@ -223,7 +320,8 @@ namespace PhysCam.Views
             {
                 CameraId = r.Id,
                 DocSerial = store.DocSerial,
-                Size = size,
+                DetailId = detail == null ? Guid.Empty : detail.Id,
+                Size = vp.Size,
                 Applied = PoseFromViewportInfo(new ViewportInfo(vp), r.OutputAspect),
             };
             return true;
@@ -234,12 +332,11 @@ namespace PhysCam.Views
         {
             RhinoDoc doc = store.Document;
             if (doc == null) return;
-            foreach (RhinoView view in doc.Views)
+            foreach (KeyValuePair<Guid, ThroughState> kv in _through.ToArray())
             {
-                ThroughState st;
-                RhinoViewport vp = view.ActiveViewport;
-                if (_through.TryGetValue(vp.Id, out st) && st.CameraId == r.Id)
-                    Apply(store, vp, r);
+                if (kv.Value.CameraId != r.Id || kv.Value.DocSerial != store.DocSerial) continue;
+                RhinoViewport vp; DetailViewObject detail; RhinoView owner;
+                if (TryResolve(doc, kv.Key, kv.Value, out vp, out detail, out owner)) Apply(store, vp, r, detail);
             }
         }
 
@@ -256,16 +353,17 @@ namespace PhysCam.Views
                 RhinoDoc doc = RhinoDoc.FromRuntimeSerialNumber(st.DocSerial);
                 CameraStore store = doc == null ? null : PhysCamPlugin.Instance.TryGetStore(doc);
                 CameraRecord r = store == null ? null : store.Find(st.CameraId);
-                RhinoView view = doc == null ? null : doc.Views.FirstOrDefault(v => v.ActiveViewport.Id == kv.Key);
-                if (r == null || view == null) { Remove(kv.Key); continue; }
+                RhinoViewport vp; DetailViewObject detail; RhinoView view;
+                if (r == null || !TryResolve(doc, kv.Key, st, out vp, out detail, out view)) { Remove(kv.Key); continue; }
 
-                RhinoViewport vp = view.ActiveViewport;
-                if (!vp.IsPerspectiveProjection) { Detach(kv.Key, view); continue; }
+                // The projection type was changed in the viewport (e.g. to Parallel): no longer this camera's view.
+                bool wantParallel = r.IsParallel;
+                if (wantParallel ? !vp.IsParallelProjection : !vp.IsPerspectiveProjection) { Detach(kv.Key, view); continue; }
 
                 if (vp.Size != st.Size)
                 {
-                    // Resized: Rhino refits its frustum, so fit the camera frame again.
-                    Apply(store, vp, r);
+                    // Resized (or, for a detail, the page zoom changed): Rhino refits its frustum, so fit the frame again.
+                    Apply(store, vp, r, detail);
                     view.Redraw();
                     continue;
                 }
@@ -289,7 +387,7 @@ namespace PhysCam.Views
         static void Detach(Guid viewportId, RhinoView view)
         {
             Remove(viewportId);
-            view.Redraw();
+            if (view != null) view.Redraw();
         }
 
         /// <summary>Moves the camera rigidly by the change between two viewport poses. Lens changes are ignored.</summary>
@@ -302,8 +400,14 @@ namespace PhysCam.Views
             SolvedCamera s = CameraSolver.Solve(r);
             double ua = s.Up * before.Direction, ub = s.Up * r0, uc = s.Up * before.Up;
 
-            r.Position = now.Location;
-            r.Target = now.Location + now.Direction * a + r1 * b + now.Up * c;
+            Point3d location = now.Location;
+            if (now.Parallel)
+            {
+                // Rhino places a parallel camera far back along its axis; keep the camera's own depth instead.
+                location += now.Direction * ((r.Position - now.Location) * now.Direction);
+            }
+            r.Position = location;
+            r.Target = location + now.Direction * a + r1 * b + now.Up * c;
             if (!r.AutoVertical)
             {
                 Vector3d newUp = now.Direction * ua + r1 * ub + now.Up * uc;

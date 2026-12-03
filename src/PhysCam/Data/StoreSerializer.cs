@@ -109,9 +109,20 @@ namespace PhysCam.Data
             r.Position = new Point3d(r.Position.X * s, r.Position.Y * s, r.Position.Z * s);
             r.Target = new Point3d(r.Target.X * s, r.Target.Y * s, r.Target.Z * s);
             r.NearClip *= s;
+            r.OrthoWidth *= s;
+            r.LockedHeight *= s;
             r.FarClip *= s;
             if (r.SyncedCameraPose.IsValid) r.SyncedCameraPose.Location = new Point3d(r.SyncedCameraPose.Location.X * s, r.SyncedCameraPose.Location.Y * s, r.SyncedCameraPose.Location.Z * s);
             if (r.SyncedViewPose.IsValid) r.SyncedViewPose.Location = new Point3d(r.SyncedViewPose.Location.X * s, r.SyncedViewPose.Location.Y * s, r.SyncedViewPose.Location.Z * s);
+            ScaleParallelEdges(ref r.SyncedCameraPose, s);
+            ScaleParallelEdges(ref r.SyncedViewPose, s);
+        }
+
+        /// <summary>A parallel pose's frame edges are lengths (a perspective pose's are unitless tangents).</summary>
+        static void ScaleParallelEdges(ref FramePose p, double s)
+        {
+            if (!p.IsValid || !p.Parallel) return;
+            p.Left *= s; p.Right *= s; p.Bottom *= s; p.Top *= s;
         }
 
         public static ArchivableDictionary ToDictionary(CameraStore store)
@@ -126,6 +137,7 @@ namespace PhysCam.Data
             d.Set("ShowClippingPlanes", store.ShowClippingPlanes);    // optional key (added without schema bump)
             d.Set("NavigationEditsCamera", store.NavigationEditsCamera);
             d.Set("ApplyOutputToRenderSettings", store.ApplyOutputToRenderSettings);
+            d.Set("Guides", (int)store.Guides);                        // optional key (0.10)
             d.Set("CameraCount", store.Cameras.Count);
             for (int i = 0; i < store.Cameras.Count; i++)
                 d.Set("Camera" + i, CameraToDictionary(store.Cameras[i]));
@@ -151,6 +163,7 @@ namespace PhysCam.Data
                 store.ShowClippingPlanes = d.GetBool("ShowClippingPlanes", false);
                 store.NavigationEditsCamera = d.GetBool("NavigationEditsCamera", false);
                 store.ApplyOutputToRenderSettings = d.GetBool("ApplyOutputToRenderSettings", true);
+                store.Guides = (GuideSet)(d.GetInteger("Guides", 0) & 7);
             }
 
             int count = d.GetInteger("CameraCount", 0);
@@ -193,7 +206,14 @@ namespace PhysCam.Data
             d.Set("GateFit", (int)r.GateFit);
             d.Set("ShiftHPercent", r.ShiftHPercent);
             d.Set("ShiftVPercent", r.ShiftVPercent);
-            d.Set("AutoVertical", r.AutoVertical);
+            d.Set("AutoVertical", r.AutoVertical);                   // kept for files read by 0.9
+            d.Set("Projection", (int)r.Projection);                  // optional keys (0.10)
+            d.Set("OrthoWidth", r.OrthoWidth);
+            d.Set("ObliqueAngle", r.ObliqueAngle);
+            d.Set("ObliqueDepth", r.ObliqueDepth);
+            d.Set("HeightReference", (int)r.HeightReference);
+            d.Set("HeightLock", r.HeightLock);
+            d.Set("LockedHeight", r.LockedHeight);
             d.Set("OutputWidth", r.OutputWidth);
             d.Set("OutputHeight", r.OutputHeight);
             d.Set("LockAspect", r.LockAspect);
@@ -239,6 +259,14 @@ namespace PhysCam.Data
             r.ShiftHPercent = d.GetDouble("ShiftHPercent", 0);
             r.ShiftVPercent = d.GetDouble("ShiftVPercent", 0);
             r.AutoVertical = d.GetBool("AutoVertical", false);
+            // Projection wins when present; 0.9 files only have AutoVertical (two-point perspective).
+            r.Projection = (ProjectionMode)d.GetInteger("Projection", (int)r.Projection);
+            r.OrthoWidth = d.GetDouble("OrthoWidth", r.OrthoWidth);
+            r.ObliqueAngle = d.GetDouble("ObliqueAngle", r.ObliqueAngle);
+            r.ObliqueDepth = d.GetDouble("ObliqueDepth", r.ObliqueDepth);
+            r.HeightReference = (HeightReference)d.GetInteger("HeightReference", 0);
+            r.HeightLock = d.GetBool("HeightLock", false);
+            r.LockedHeight = d.GetDouble("LockedHeight", r.LockedHeight);
             r.OutputWidth = d.GetInteger("OutputWidth", 1920);
             r.OutputHeight = d.GetInteger("OutputHeight", 1080);
             r.LockAspect = d.GetBool("LockAspect", true);
@@ -280,6 +308,7 @@ namespace PhysCam.Data
             d.Set("Right", p.Right);
             d.Set("Bottom", p.Bottom);
             d.Set("Top", p.Top);
+            if (p.Parallel) d.Set("Parallel", true);   // optional key (0.10)
             return d;
         }
 
@@ -298,6 +327,7 @@ namespace PhysCam.Data
                 Right = d.GetDouble("Right", 0.5),
                 Bottom = d.GetDouble("Bottom", -0.5),
                 Top = d.GetDouble("Top", 0.5),
+                Parallel = d.GetBool("Parallel", false),
             };
         }
     }

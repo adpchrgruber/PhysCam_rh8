@@ -27,6 +27,9 @@ namespace PhysCam.Display
         /// </summary>
         public const double MaxDisplayedFarFactor = 20.0;
 
+        /// <summary>While true (an image export borrows a view), PhysCam draws nothing and hides every helper.</summary>
+        public static bool SuppressOverlays;
+
         /// <summary>
         /// Near / far clipping distances of a camera: the record's values (which <see cref="ClipPlaneManager"/> turns into
         /// real clipping planes), or with <see cref="CameraRecord.AutoClip"/> the automatic values.
@@ -66,6 +69,12 @@ namespace PhysCam.Display
         /// Viewports that look through a PhysCam are composition views: no PhysCam helper (glyph, target,
         /// frustum) of any camera is drawn there. Display-only, so document state and undo are untouched.
         /// </summary>
+        /// <summary>The paper space of a layout: model-space helpers (frustums) do not belong there.</summary>
+        static bool IsPageSpace(RhinoViewport viewport)
+        {
+            return viewport != null && viewport.ViewportType == ViewportType.PageViewMainViewport;
+        }
+
         static bool IsCameraView(RhinoViewport viewport)
         {
             Guid through;
@@ -84,6 +93,7 @@ namespace PhysCam.Display
         {
             if (e.CullObject || !HelperManager.IsHelper(e.RhinoObject)) return;
             if (ClipPlaneManager.IsClipObject(e.RhinoObject)) return;   // hidden anyway; never interfere with clipping
+            if (SuppressOverlays) { e.CullObject = true; return; }
             if (IsCameraView(e.Viewport)) { e.CullObject = true; return; }
             // Also hide a camera's own helpers in a normal viewport whose eye sits exactly at that camera.
             Guid id;
@@ -96,7 +106,7 @@ namespace PhysCam.Display
         {
             CameraStore store = StoreOf(e.RhinoDoc);
             if (store == null || !store.ShowFrustums || store.Cameras.Count == 0) return;
-            if (IsCameraView(e.Viewport)) return;
+            if (IsCameraView(e.Viewport) || IsPageSpace(e.Viewport)) return;
             Guid through = Guid.Empty;
             BoundingBox box = BoundingBox.Empty;
             foreach (CameraRecord r in store.Cameras)
@@ -119,11 +129,41 @@ namespace PhysCam.Display
             if (box.IsValid) e.IncludeBoundingBox(box);
         }
 
+        /// <summary>Viewports whose oblique shear was pushed in this frame (popped again in PostDrawObjects).</summary>
+        readonly System.Collections.Generic.HashSet<Guid> _shearPushed = new System.Collections.Generic.HashSet<Guid>();
+
+        /// <summary>The oblique camera a viewport looks through, or null.</summary>
+        static CameraRecord ObliqueCameraOf(RhinoDoc doc, RhinoViewport viewport)
+        {
+            Guid id;
+            if (viewport == null || !ViewportService.TryGetThrough(viewport.Id, out id)) return null;
+            CameraStore store = StoreOf(doc);
+            CameraRecord r = store == null ? null : store.Find(id);
+            return r != null && r.Projection == ProjectionMode.Oblique ? r : null;
+        }
+
+        /// <summary>
+        /// Oblique projection (cavalier, cabinet, plan oblique). The viewport is a parallel view along the camera axis; the
+        /// shear that draws depth at the oblique angle is pushed onto the pipeline's model transform for the objects of
+        /// this frame only. The geometry itself is never changed. (The approach follows Obliq by Critical Software Lab.)
+        /// </summary>
+        protected override void PreDrawObjects(DrawEventArgs e)
+        {
+            CameraRecord r = ObliqueCameraOf(e.RhinoDoc, e.Viewport);
+            if (r == null) return;
+            Transform shear = CameraSolver.Solve(r).ObliqueShear();
+            e.Display.PushModelTransform(shear);
+            _shearPushed.Add(e.Viewport.Id);
+        }
+
         protected override void PostDrawObjects(DrawEventArgs e)
         {
+            if (_shearPushed.Remove(e.Viewport.Id)) e.Display.PopModelTransform();
+            if (SuppressOverlays) return;
+
             CameraStore store = StoreOf(e.RhinoDoc);
             if (store == null || !store.ShowFrustums || store.Cameras.Count == 0) return;
-            if (IsCameraView(e.Viewport)) return;                     // composition view: no helpers at all
+            if (IsCameraView(e.Viewport) || IsPageSpace(e.Viewport)) return;   // composition view / paper space: no helpers
             Guid through = Guid.Empty;
 
             Color layerColor = FallbackColor;
@@ -142,9 +182,11 @@ namespace PhysCam.Display
 
                 SolvedCamera s = CameraSolver.Solve(r);
                 Point3d[] c = s.FrameCorners(s.TargetDistance);
+                Point3d[] c0 = s.IsParallel ? s.FrameCorners(0) : null;   // parallel: a box, not a pyramid
                 for (int i = 0; i < 4; i++)
                 {
-                    e.Display.DrawLine(s.Location, c[i], color, thickness);
+                    e.Display.DrawLine(c0 == null ? s.Location : c0[i], c[i], color, thickness);
+                    if (c0 != null) e.Display.DrawLine(c0[i], c0[(i + 1) % 4], Color.FromArgb(120, color), 1);
                     e.Display.DrawLine(c[i], c[(i + 1) % 4], color, thickness);
                 }
                 // Target line (camera to target helper) and the optical axis when it differs (shift / auto-vertical).
@@ -191,6 +233,7 @@ namespace PhysCam.Display
 
         protected override void DrawForeground(DrawEventArgs e)
         {
+            if (SuppressOverlays) return;
             CameraStore store = StoreOf(e.RhinoDoc);
             if (store == null || !store.ShowSafeFrame) return;
             Guid through;
@@ -224,10 +267,20 @@ namespace PhysCam.Display
             e.Display.Draw2dLine(d, a, frame.Left < 0 ? cut : line, frame.Left < 0 ? 3f : 1.5f);
 
             SolvedCamera s = CameraSolver.Solve(r);
-            string label = r.Name + "   " + r.FocalLength.ToString("0.#") + " mm   " + r.OutputWidth + " x " + r.OutputHeight;
-            if (Math.Abs(s.EffectiveShiftHPercent) > 0.005 || Math.Abs(s.EffectiveShiftVPercent) > 0.005)
+
+            // Composition guides, from the same frame coordinates as the overlay export.
+            foreach (GuideSegment seg in CompositionGuides.Segments(s, store.Guides, r.OutputAspect))
+            {
+                Eto.Drawing.Color ec = ImageExports.GuideColor(seg.Kind);
+                Color gc = Color.FromArgb(ec.Ab, ec.Rb, ec.Gb, ec.Bb);
+                var p0 = new PointF((float)(frame.Left + seg.U0 * frame.Width), (float)(frame.Bottom - seg.V0 * frame.Height));
+                var p1 = new PointF((float)(frame.Left + seg.U1 * frame.Width), (float)(frame.Bottom - seg.V1 * frame.Height));
+                e.Display.Draw2dLine(p0, p1, gc, seg.Kind == GuideSet.Horizon ? 1.5f : 1f);
+            }
+
+            string label = ImageExports.InfoText(e.RhinoDoc, r, s);
+            if (!s.IsParallel && (Math.Abs(s.EffectiveShiftHPercent) > 0.005 || Math.Abs(s.EffectiveShiftVPercent) > 0.005))
                 label += "   shift H " + s.EffectiveShiftHPercent.ToString("+0.##;-0.##;0") + "%  V " + s.EffectiveShiftVPercent.ToString("+0.##;-0.##;0") + "%";
-            if (s.AutoVerticalApplied) label += "   auto-vertical";
             e.Display.Draw2dText(label, line, new Point2d(left + 8, top + 6), false, 12);
             int noteY = top + 24;
             if (s.RhinoRenderLimitation != null)

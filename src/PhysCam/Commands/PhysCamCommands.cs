@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using PhysCam.Data;
+using PhysCam.Display;
 using PhysCam.Model;
 using PhysCam.Rendering;
 using PhysCam.UI;
@@ -139,6 +140,18 @@ namespace PhysCam.Commands
             Result res;
             CameraRecord r = CommandUtil.PickCamera(doc, "Camera to look through", out res);
             if (r == null) return res;
+            var page = doc.Views.ActiveView as Rhino.Display.RhinoPageView;
+            if (page != null && ViewportService.TargetDetail(page) == null)
+            {
+                // On a layout the camera goes into a detail: pick one (it is then the selected detail).
+                var go = new GetObject();
+                go.SetCommandPrompt("Detail to look through \"" + r.Name + "\"");
+                go.GeometryFilter = Rhino.DocObjects.ObjectType.Detail;
+                go.SubObjectSelect = false;
+                if (go.Get() != GetResult.Object) return Result.Cancel;
+                doc.Objects.UnselectAll();
+                doc.Objects.Select(go.Object(0).ObjectId, true);
+            }
             foreach (string m in CameraController.Activate(CommandUtil.Store(doc), r, doc.Views.ActiveView))
                 RhinoApp.WriteLine("PhysCam: " + m);
             return Result.Success;
@@ -350,6 +363,167 @@ namespace PhysCam.Commands
             AdapterResult result = RendererAdapters.VRay.Apply(CommandUtil.Store(doc), r, CameraSolver.Solve(r), doc.Views.ActiveView);
             foreach (string m in result.Messages) RhinoApp.WriteLine("PhysCam V-Ray: " + m);
             return result.Success ? Result.Success : Result.Failure;
+        }
+    }
+
+    public class PhysCamProjectionCommand : Command
+    {
+        public override string EnglishName { get { return "PhysCamProjection"; } }
+        protected override Result RunCommand(RhinoDoc doc, RunMode mode)
+        {
+            Result res;
+            CameraRecord r = CommandUtil.PickCamera(doc, "Camera to change the projection of", out res);
+            if (r == null) return res;
+            var go = new GetOption();
+            go.SetCommandPrompt("Projection for \"" + r.Name + "\" (now " + r.Projection + ")");
+            string[] names = { "Perspective", "TwoPoint", "Orthographic", "Oblique", "Equirectangular" };
+            ProjectionMode[] modes = { ProjectionMode.Perspective, ProjectionMode.TwoPointPerspective, ProjectionMode.Orthographic, ProjectionMode.Oblique, ProjectionMode.Equirectangular };
+            var indices = new int[names.Length];
+            for (int i = 0; i < names.Length; i++) indices[i] = go.AddOption(names[i]);
+            if (go.Get() != GetResult.Option) return Result.Cancel;
+            int chosen = Array.IndexOf(indices, go.Option().Index);
+            if (chosen < 0) return Result.Cancel;
+
+            CameraStore store = CommandUtil.Store(doc);
+            CameraController.RecordUndo(doc, store, EnglishName, r);
+            CameraController.SetProjection(r, modes[chosen]);
+            if (modes[chosen] == ProjectionMode.Oblique)
+            {
+                double angle = r.ObliqueAngle, depth = r.ObliqueDepth;
+                if (RhinoGet.GetNumber("Oblique angle (direction of depth, degrees from the frame's right)", true, ref angle) == Result.Cancel) return Result.Cancel;
+                if (RhinoGet.GetNumber("Oblique depth factor (1 = cavalier, 0.5 = cabinet)", true, ref depth, 0, 10) == Result.Cancel) return Result.Cancel;
+                r.ObliqueAngle = angle; r.ObliqueDepth = depth;
+            }
+            CameraController.Commit(store, r, true);
+            SolvedCamera s = CameraSolver.Solve(r);
+            RhinoApp.WriteLine("PhysCam: \"" + r.Name + "\" is now " + names[chosen] + (r.IsParallel ? " (frame " + r.OrthoWidth.ToString("0.###") + " wide)" : "") + ".");
+            if (s.RhinoRenderLimitation != null) RhinoApp.WriteLine("PhysCam: " + s.RhinoRenderLimitation);
+            return Result.Success;
+        }
+    }
+
+    public class PhysCamHeightCommand : Command
+    {
+        public override string EnglishName { get { return "PhysCamHeight"; } }
+        protected override Result RunCommand(RhinoDoc doc, RunMode mode)
+        {
+            Result res;
+            CameraRecord r = CommandUtil.PickCamera(doc, "Camera to set the eye height of", out res);
+            if (r == null) return res;
+            CameraStore store = CommandUtil.Store(doc);
+            CameraController.RecordUndo(doc, store, EnglishName, r);
+
+            var gn = new GetNumber();
+            var reference = new OptionToggle(r.HeightReference == HeightReference.Ground, "World", "Ground");
+            var locked = new OptionToggle(r.HeightLock, "No", "Yes");
+            while (true)
+            {
+                HeightBase hb;
+                double now = CameraHeightService.HeightOf(doc, r, out hb);
+                gn.ClearCommandOptions();
+                gn.SetCommandPrompt("Eye height of \"" + r.Name + "\" (now " + now.ToString("0.###") + (hb.Used == HeightReference.Ground ? " above ground" : " above world") + ")");
+                gn.SetDefaultNumber(now);
+                gn.AddOptionToggle("Reference", ref reference);
+                gn.AddOptionToggle("Lock", ref locked);
+                gn.AcceptNothing(true);
+                GetResult gr = gn.Get();
+                if (gr == GetResult.Option)
+                {
+                    r.HeightReference = reference.CurrentValue ? HeightReference.Ground : HeightReference.World;
+                    r.HeightLock = locked.CurrentValue;
+                    if (r.HeightLock) r.LockedHeight = CameraHeightService.HeightOf(doc, r, out hb);
+                    continue;
+                }
+                if (gr == GetResult.Number) CameraHeightService.SetHeight(doc, r, gn.Number());
+                else if (gr != GetResult.Nothing) return Result.Cancel;
+                break;
+            }
+            CameraController.Commit(store, r, true);
+            HeightBase final;
+            double h = CameraHeightService.HeightOf(doc, r, out final);
+            RhinoApp.WriteLine("PhysCam: eye height of \"" + r.Name + "\" is " + h.ToString("0.###") + (final.Used == HeightReference.Ground ? " above ground" : " above the world plane") + (r.HeightLock ? " (locked)." : "."));
+            return Result.Success;
+        }
+    }
+
+    /// <summary>Shared path prompt for the image exports (scriptable: type the path, or press Enter for the default).</summary>
+    internal static class ExportUtil
+    {
+        public static string AskPath(RhinoDoc doc, string prompt, string fileName)
+        {
+            string folder = string.IsNullOrEmpty(doc.Path) ? Environment.GetFolderPath(Environment.SpecialFolder.MyPictures) : System.IO.Path.GetDirectoryName(doc.Path);
+            string path = System.IO.Path.Combine(folder, fileName);
+            var gs = new GetString();
+            gs.SetCommandPrompt(prompt);
+            gs.SetDefaultString(path);
+            gs.AcceptNothing(true);
+            GetResult gr = gs.GetLiteralString();
+            if (gr == GetResult.Cancel) return null;
+            if (gr == GetResult.String) path = (gs.StringResult() ?? "").Trim().Trim('"');
+            if (string.IsNullOrEmpty(path)) return null;
+            return path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? path : path + ".png";
+        }
+    }
+
+    public class PhysCamCaptureOverlayCommand : Command
+    {
+        public override string EnglishName { get { return "PhysCamCaptureOverlay"; } }
+        protected override Result RunCommand(RhinoDoc doc, RunMode mode)
+        {
+            Result res;
+            CameraRecord r = CommandUtil.PickCamera(doc, "Camera to save the overlay of", out res);
+            if (r == null) return res;
+            CameraStore store = CommandUtil.Store(doc);
+            var go = new GetOption();
+            var thirds = new OptionToggle((store.Guides & GuideSet.Thirds) != 0, "No", "Yes");
+            var centre = new OptionToggle((store.Guides & GuideSet.Centre) != 0, "No", "Yes");
+            var horizon = new OptionToggle((store.Guides & GuideSet.Horizon) != 0, "No", "Yes");
+            var border = new OptionToggle(true, "No", "Yes");
+            var info = new OptionToggle(true, "No", "Yes");
+            while (true)
+            {
+                go.ClearCommandOptions();
+                go.SetCommandPrompt("Overlay contents (" + r.OutputWidth + " x " + r.OutputHeight + " transparent PNG). Press Enter to continue");
+                go.AddOptionToggle("Thirds", ref thirds);
+                go.AddOptionToggle("Centre", ref centre);
+                go.AddOptionToggle("Horizon", ref horizon);
+                go.AddOptionToggle("Border", ref border);
+                go.AddOptionToggle("Info", ref info);
+                go.AcceptNothing(true);
+                GetResult gr = go.Get();
+                if (gr == GetResult.Option) continue;
+                if (gr != GetResult.Nothing) return Result.Cancel;
+                break;
+            }
+            string path = ExportUtil.AskPath(doc, "File to save", r.Name + " overlay.png");
+            if (path == null) return Result.Cancel;
+            GuideSet guides = (thirds.CurrentValue ? GuideSet.Thirds : 0) | (centre.CurrentValue ? GuideSet.Centre : 0) | (horizon.CurrentValue ? GuideSet.Horizon : 0);
+            ImageExports.WriteOverlay(doc, r, guides, border.CurrentValue, info.CurrentValue, path);
+            RhinoApp.WriteLine("PhysCam: overlay saved to " + path);
+            return Result.Success;
+        }
+    }
+
+    public class PhysCamCapture360Command : Command
+    {
+        public override string EnglishName { get { return "PhysCamCapture360"; } }
+        protected override Result RunCommand(RhinoDoc doc, RunMode mode)
+        {
+            Result res;
+            CameraRecord r = CommandUtil.PickCamera(doc, "Camera to capture a 360 panorama from", out res);
+            if (r == null) return res;
+            int width = 4096;
+            if (RhinoGet.GetInteger("Panorama width in pixels (height is half)", true, ref width, 256, 16384) == Result.Cancel) return Result.Cancel;
+            string path = ExportUtil.AskPath(doc, "File to save", r.Name + " 360.png");
+            if (path == null) return Result.Cancel;
+            string message;
+            if (!ImageExports.WritePanorama(doc, doc.Views.ActiveView, r, width, path, out message))
+            {
+                RhinoApp.WriteLine("PhysCam: " + message);
+                return Result.Failure;
+            }
+            RhinoApp.WriteLine("PhysCam: 360 panorama (" + width + " x " + (width / 2) + ", " + doc.Views.ActiveView.ActiveViewport.DisplayMode.EnglishName + ") saved to " + path);
+            return Result.Success;
         }
     }
 }

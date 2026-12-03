@@ -214,6 +214,86 @@ static class Program
             Check("auto clip positive for zero distance", an > 0 && af > an);
         }
 
+        // --- eye height: measured along the up axis, changing it moves camera and target together
+        {
+            var hr = new CameraRecord { Position = new Point3d(2, -10, 1.6), Target = new Point3d(3, 5, 4), RollDegrees = 5 };
+            Near("height above world", CameraHeight.HeightAbove(hr, 0), 1.6, 1e-12);
+            Near("height above ground at 0.4", CameraHeight.HeightAbove(hr, 0.4), 1.2, 1e-12);
+            Vector3d aimBefore = hr.Target - hr.Position;
+            Check("set height", CameraHeight.SetHeight(hr, 0.4, 3.0));
+            Near("height after set", CameraHeight.HeightAbove(hr, 0.4), 3.0, 1e-12);
+            Check("aim unchanged by height", ((hr.Target - hr.Position) - aimBefore).Length < 1e-12);
+            Near("x unchanged by height", hr.Position.X, 2, 1e-12);
+            Check("non-finite height refused", !CameraHeight.SetHeight(hr, 0, double.NaN) && Math.Abs(CameraHeight.HeightAbove(hr, 0.4) - 3.0) < 1e-12);
+            var tiltRec = new CameraRecord { UpVector = new Vector3d(0, 1, 1), Position = new Point3d(0, 0, 2) };
+            Near("height along a tilted up axis", CameraHeight.HeightAbove(tiltRec, 0), Math.Sqrt(2), 1e-12);
+        }
+
+        // --- horizon guide: level camera -> horizontal line through the axis; looking up -> lower in frame
+        {
+            var lv = new CameraRecord { Position = new Point3d(0, 0, 1.6), Target = new Point3d(0, 20, 1.6), OutputWidth = 1600, OutputHeight = 1000 };
+            double hu0, hv0, hu1, hv1;
+            Check("level horizon visible", CameraHeight.HorizonInFrame(CameraSolver.Solve(lv), out hu0, out hv0, out hu1, out hv1));
+            Near("level horizon at mid height", hv0, 0.5, 1e-9);
+            Check("level horizon spans the frame", Math.Abs(hu0) < 1e-9 && Math.Abs(hu1 - 1) < 1e-9 && Math.Abs(hv1 - 0.5) < 1e-9);
+            lv.ShiftVPercent = 20;   // frame moved up: the horizon sits lower in the frame
+            CameraHeight.HorizonInFrame(CameraSolver.Solve(lv), out hu0, out hv0, out hu1, out hv1);
+            Near("shifted horizon", hv0, 0.3, 1e-9);
+            lv.ShiftVPercent = 0;
+            lv.Target = new Point3d(0, 20, 30);  // steep upward: horizon below the frame
+            Check("horizon outside a steep upward frame", !CameraHeight.HorizonInFrame(CameraSolver.Solve(lv), out hu0, out hv0, out hu1, out hv1));
+            var gs = CompositionGuides.Segments(CameraSolver.Solve(new CameraRecord()), GuideSet.Thirds | GuideSet.Centre | GuideSet.Horizon, 16.0 / 9);
+            Check("guides: 4 thirds + 2 centre + horizon", gs.Count == 7);
+        }
+
+        // --- parallel projections: fixed frame size, shift in frame fractions, two-point maps to the projection
+        {
+            var pr = new CameraRecord { Position = new Point3d(0, -10, 0), Target = new Point3d(0, 0, 0), Projection = ProjectionMode.Orthographic, OrthoWidth = 8, OutputWidth = 2000, OutputHeight = 1000, ShiftHPercent = 25 };
+            SolvedCamera ps = CameraSolver.Solve(pr);
+            Check("orthographic is parallel", ps.IsParallel && ps.ToPose().Parallel);
+            Near("ortho width", ps.TanRight - ps.TanLeft, 8, 1e-12);
+            Near("ortho height from aspect", ps.TanTop - ps.TanBottom, 4, 1e-12);
+            Near("ortho shift centre", (ps.TanLeft + ps.TanRight) / 2, 2, 1e-12);
+            Point3d[] near = ps.FrameCorners(1), farC = ps.FrameCorners(50);
+            Near("parallel frame same size near and far", near[0].DistanceTo(near[1]), farC[0].DistanceTo(farC[1]), 1e-9);
+            var pose = ps.ToPose();
+            var poseBack = new CameraRecord { OutputWidth = 2000, OutputHeight = 1000 };
+            CameraSolver.ApplyPose(poseBack, pose, 10);
+            Check("parallel pose round trip", poseBack.Projection == ProjectionMode.Orthographic && Math.Abs(poseBack.OrthoWidth - 8) < 1e-9 && Math.Abs(poseBack.ShiftHPercent - 25) < 1e-9);
+            Check("parallel pose differs from perspective", !FramePose.Approximately(pose, CameraSolver.Solve(new CameraRecord()).ToPose()));
+            FramePose movedBack = pose; movedBack.Location = pose.Location - pose.Direction * 85;   // Rhino relocates parallel cameras
+            Check("parallel pose ignores moves along the axis", FramePose.Approximately(pose, movedBack, 1e-6));
+            FramePose movedSide = pose; movedSide.Location = pose.Location + new Vector3d(0.5, 0, 0);
+            Check("parallel pose sees sideways moves", !FramePose.Approximately(pose, movedSide, 1e-6));
+
+            var tp = new CameraRecord();
+            tp.AutoVertical = true;
+            Check("auto vertical = two-point projection", tp.Projection == ProjectionMode.TwoPointPerspective && tp.AutoVertical);
+            tp.AutoVertical = false;
+            Check("auto vertical off = perspective", tp.Projection == ProjectionMode.Perspective);
+            tp.Projection = ProjectionMode.Oblique;
+            tp.AutoVertical = false;
+            Check("auto vertical off keeps oblique", tp.Projection == ProjectionMode.Oblique);
+        }
+
+        // --- oblique shear: target plane fixed, depth drawn along the angle, scaled by the depth factor
+        {
+            var ob = new CameraRecord { Position = new Point3d(0, -10, 0), Target = new Point3d(0, 0, 0), Projection = ProjectionMode.Oblique, ObliqueAngle = 45, ObliqueDepth = 0.5 };
+            SolvedCamera os = CameraSolver.Solve(ob);
+            Transform sh = os.ObliqueShear();
+            Point3d onPlane = new Point3d(3, 0, 2);
+            Point3d moved = onPlane; moved.Transform(sh);
+            Check("point on target plane stays", moved.DistanceTo(onPlane) < 1e-12);
+            Point3d deeper = new Point3d(3, 4, 2); deeper.Transform(sh);
+            Vector3d off = deeper - new Point3d(3, 4, 2);
+            Near("oblique offset along right", off * os.Right, 4 * 0.5 * Math.Cos(Math.PI / 4), 1e-12);
+            Near("oblique offset along up", off * os.Up, 4 * 0.5 * Math.Sin(Math.PI / 4), 1e-12);
+            Near("oblique keeps depth", off * os.Forward, 0, 1e-12);
+            ob.Projection = ProjectionMode.Orthographic;
+            Transform id = CameraSolver.Solve(ob).ObliqueShear();
+            Check("orthographic has no shear", Math.Abs(id.M01) + Math.Abs(id.M03) + Math.Abs(id.M13) < 1e-15);
+        }
+
         // --- sanitising never leaves an unusable record
         r = new CameraRecord { FocalLength = double.NaN, SensorWidth = -1, OutputHeight = 0, Target = new Point3d(0, -10, 1.6) };
         r.Sanitize();

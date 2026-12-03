@@ -5,7 +5,11 @@ PhysCam is a Rhino 8 plug-in that adds persistent physical/architectural camera 
 ## Features
 
 - Multiple cameras per document, each with name, position, target, roll, focal length / horizontal FOV, sensor preset (Full Frame, APS-C, Medium Format, Custom) and gate fit.
-- Horizontal and vertical lens shift (asymmetric frustum) and auto-verticals (two-point perspective).
+- Projection switch, as in Blender's camera type: **Perspective**, **Two-point perspective** (auto-verticals), **Orthographic**, **Oblique** (cavalier, cabinet, plan oblique; viewport preview) and **Equirectangular** (360° panorama capture). See "Projections".
+- Horizontal and vertical lens shift (asymmetric frustum) in every projection.
+- **Eye height** above the world or the ground below the camera, with a lock that keeps it while you move the camera. See "Eye height".
+- **Composition guides** (thirds, centre mark, horizon) in camera views, and image exports: a transparent **overlay PNG** to lay over a render, and a **360° panorama**. See "Guides and image exports".
+- **Layout details**: look through a camera in a perspective or parallel detail on a layout.
 - Output size and aspect presets; safe-frame overlay in camera views; optional write of the output size to Rhino render settings on activation.
 - Model-space helpers: camera glyph, target point, frustum display.
 - Optional link to a Rhino Named View with explicit Push / Pull / Relink / Detach and an on-demand audit.
@@ -43,7 +47,7 @@ It lands in `~/Library/Application Support/McNeel/Rhinoceros/packages/8.0/PhysCa
 dotnet run --project tests/PhysCam.Tests
 ```
 
-Runs outside Rhino (the math has no native RhinoCommon calls) and references RhinoCommon from the Rhino install. 78 checks pass.
+Runs outside Rhino (the math has no native RhinoCommon calls) and references RhinoCommon from the Rhino install. 109 checks pass.
 
 ## Commands
 
@@ -51,13 +55,17 @@ Runs outside Rhino (the math has no native RhinoCommon calls) and references Rhi
 |---|---|
 | `PhysCam` | Open the panel. |
 | `PhysCamNew` | Create a camera from the active viewport; optional `CreateNamedView` option. |
-| `PhysCamActivate` | Look through a camera in the active viewport. |
+| `PhysCamActivate` | Look through a camera in the active viewport. On a layout: in the active or selected detail (asks for one otherwise). |
 | `PhysCamImportNamedView` | Create a linked camera from an existing perspective Named View. |
 | `PhysCamPush` | Write the camera into its linked Named View (asks before overwriting an externally changed one). |
 | `PhysCamPull` | Set the camera from its linked Named View. |
 | `PhysCamAudit` | Report the link state of every camera; adopts Named View renames into PhysCam's own record only. |
 | `PhysCamDelete` | Delete a camera; asks whether to delete the linked Named View too (default: keep). |
-| `PhysCamAutoVertical` | Toggle auto-verticals on a camera. |
+| `PhysCamAutoVertical` | Toggle auto-verticals (two-point perspective) on a camera. |
+| `PhysCamProjection` | Set a camera's projection: Perspective, TwoPoint, Orthographic, Oblique (asks for angle and depth) or Equirectangular. |
+| `PhysCamHeight` | Set a camera's eye height; options `Reference` (World / Ground) and `Lock`. |
+| `PhysCamCaptureOverlay` | Save the overlay (thirds, centre, horizon, border, info band) as a transparent PNG of the camera's output size. |
+| `PhysCamCapture360` | Capture a 360 x 180° equirectangular panorama from the camera position (width in pixels, height is half). |
 | `PhysCamVRayProbe` | List the camera parameters V-Ray exposes in this session. |
 | `PhysCamVRayApply` | Send a camera's settings to V-Ray (experimental, untested). |
 
@@ -66,11 +74,11 @@ Commands that need a camera prompt for its name, defaulting to the one selected 
 ## Panel
 
 - Camera list (name, Named View state) with New, Import View, Duplicate, Delete, Look Through, Match View, Select.
-- Camera: name, position, target, roll, helper visibility.
-- Lens: sensor preset and size, gate fit, focal length, horizontal FOV, shift H/V %, auto-verticals.
+- Camera: name, position, target, roll, eye height (above World / Ground, lock), helper visibility.
+- Lens: projection, sensor preset and size, gate fit, focal length, horizontal FOV, shift H/V %, ortho width, oblique angle / depth with presets.
 - Output: pixel size, aspect lock and presets.
 - Rhino Named View (directly after Output): sync state and Create, Push, Pull, Relink, Detach, Audit All.
-- Collapsed expanders: Clipping (automatic, or manual near/far that really clips camera views and Rhino Render; see "Clipping"), V-Ray (profile: f-number, shutter, ISO, DoF, focus on target, apply on Look Through; Apply, Probe) and Display (document settings: frustums, safe frame, "viewport navigation moves the camera", set render resolution on Look Through, glyph size).
+- Collapsed expanders: Clipping (automatic, or manual near/far that really clips camera views and Rhino Render; see "Clipping"), V-Ray (profile: f-number, shutter, ISO, DoF, focus on target, apply on Look Through; Apply, Probe), Export images (Overlay PNG, 360° PNG) and Display (document settings: composition guides, frustums, safe frame, "viewport navigation moves the camera", set render resolution on Look Through, glyph size).
 
 Sliders sit next to the numeric fields: focal length 8-600 mm (logarithmic), shift H/V +-100 %, roll +-180 deg, clipping near/far (logarithmic, disabled while Automatic). Double-clicking a shift or roll slider resets it to 0. Values outside a slider's range can still be typed into the field. Panel edits are not undoable but stay consistent with the model.
 
@@ -79,6 +87,42 @@ Sliders sit next to the numeric fields: focal length 8-600 mm (logarithmic), shi
 - **Gate fit**: `Width` uses the sensor width as the horizontal gate and derives height from the output aspect. `Height` uses the sensor height as the vertical gate. `Crop` crops the output frame inside the physical sensor.
 - **Shift** is a percentage of the effective frame width (H) or height (V). Positive is right/up. Shift moves the frame on the film plane; the view direction does not rotate, so the frustum is asymmetric.
 - **Auto-vertical** levels the camera (optical axis perpendicular to the up axis) and computes the vertical (and horizontal) shift that keeps the original frame-centre ray at the centre. It is a lens shift, **not** an optical tilt. There is no Scheimpflug / tilt-shift focus plane. It is ignored when the camera aims more than 80 degrees from horizontal.
+
+## Projections
+
+| Projection | Viewport | Rhino Render |
+|---|---|---|
+| Perspective | Pinhole camera; lens shift gives an asymmetric frustum. | Exact, except horizontal shift and vertical shift on pitched/rolled cameras (see below). |
+| Two-point perspective | The camera is levelled (verticals stay vertical) and a lens shift keeps the framing. Applied as a Rhino two-point view. | Exact. |
+| Orthographic | Parallel view along the camera axis. The frame is **Ortho width** model units wide (Blender's orthographic scale). Switching from perspective keeps the framing: the ortho width becomes the frame width at the target. | Exact (verified: the rendered frame matches the viewport). |
+| Oblique | Parallel projection onto the film plane, with depth drawn at **Oblique angle** (degrees counter-clockwise from the frame's right, the direction depth *away* from the camera goes) and scaled by **Oblique depth** (1 = cavalier, 0.5 = cabinet). Presets: Cavalier, Cabinet, Plan oblique (aim straight down; 270°, 1). The target plane stays in place. | Renders the plain orthographic view: the oblique shear is a **viewport preview** only. Use `ViewCaptureToFile` (it captures the preview) or Make2D-style workflows for drawings. |
+| Equirectangular | Looking through shows a perspective view for aiming. | Not a Rhino camera type. `PhysCamCapture360` / "360° PNG" stitches six 90° viewport captures into a level 2:1 panorama in the active view's display mode. |
+
+How the oblique preview works: the viewport is a parallel view along the camera axis, and while it draws objects PhysCam pushes a shear `p' = p + w·(depth − target distance)` onto the display pipeline's model transform (`w` = angle and depth in the frame). The geometry itself is never changed, so you can keep modelling in other viewports; the camera view is for looking, not for precise picking. The idea of drawing oblique projections this way comes from [Obliq](https://github.com/criticalsoftware-lab/obliq) by Critical Software Lab; PhysCam's implementation is its own.
+
+Rhino moves a parallel view's camera far back along its axis to keep the scene in front of it (verified in 8.37). PhysCam ignores that movement: it does not count as navigation, and "Viewport navigation moves the camera" keeps the camera's own position along the axis.
+
+A Named View or `Match View` / `PhysCamNew` taken from a parallel view gives an orthographic camera.
+
+## Eye height
+
+The eye height is measured along the camera's up axis (world Z by default) in model units:
+
+- **above World**: from the world plane (Z = 0).
+- **above Ground**: from the first visible surface, polysurface, extrusion, mesh or SubD straight below the camera, inside blocks too. If the eye is inside a closed solid (moved sideways into a higher platform or terrain), the ground is the top of that solid. With nothing below, the world plane is used and the panel says so.
+
+Editing the height moves camera and target together, so the aim and framing stay. **Lock eye height** keeps the height after every change: moving the glyph or target, typing a position, or navigating a camera view with "Viewport navigation moves the camera" on. With Ground, a locked camera follows floors and terrain: in the test scene a camera moved onto a 3 m platform (a block) rose from 1.6 m to 4.6 m and came back down when moved off it. The height is shown in the camera view's label ("eye 1.6 m above ground (locked)").
+
+## Guides and image exports
+
+Display → Composition guides: **Thirds**, **Centre** mark and **Horizon** (where the eye-level plane meets the frame; perspective projections only). They are drawn inside the safe frame of camera views and are a document setting.
+
+- **Overlay PNG** (panel → Export images, or `PhysCamCaptureOverlay`): a transparent PNG of the camera's output size with the guides, a frame border and an info band (camera, lens or projection, output size, eye height). It lines up with a render of the same camera: the guides are computed in frame coordinates, the same way as in the camera view.
+- **360° PNG** (`PhysCamCapture360`): an equirectangular panorama (default 4096 x 2048) from the camera position, level, with the camera's heading in the image centre. It uses the active model viewport's display mode, which is borrowed and restored; PhysCam's own helpers and overlays are hidden during the capture. Tested: 2048 x 1024 in under a second in Shaded mode.
+
+## Layout details
+
+On a layout, Look Through (panel) or `PhysCamActivate` puts the camera into the active detail (double-clicked into) or the one selected detail; the command asks you to pick one otherwise. The detail is tracked like a model viewport: it follows camera edits, stays fitted when the page is zoomed, gets the safe frame and guides, and manual near/far clipping planes are enabled for it. A locked detail is refused with a message. Model-space helpers (frustums) are never drawn on the paper itself.
 
 ## Rendering with Rhino Render
 
@@ -155,10 +199,13 @@ Data is stored as plug-in document data (`src/PhysCam/Data/StoreSerializer.cs`):
 - Rhino's `NamedViewTable.Add(ViewInfo)` ignores edited projections in Rhino 8.37, so PhysCam writes Named Views by briefly applying the projection to the active viewport and restoring it.
 - Rhino has no reliable Named View change/rename event, so sync state is evaluated on demand.
 - Manual near/far clipping only applies in viewports that currently look through the camera (and in renders of those views). A Named View restored from Rhino's panel is not clipped. See "Clipping".
+- Oblique is a viewport preview: Rhino Render renders the orthographic view, and picking in the oblique camera view uses the unsheared geometry. Whether selection highlighting follows the shear was not tested.
+- Equirectangular panoramas come from viewport captures (display modes), not from Rhino Render.
+- Rhino 7 is not supported: PhysCam uses Rhino 8 APIs (Named View ids, clipping-plane depth, export of selected objects, the panel icon); a trial compile against RhinoCommon 7 lists 20 gaps.
 - A Named View restored from Rhino's own panel shows the same frame, but the viewport is not tracked as a "camera view" (no safe-frame overlay, helpers stay visible) unless activated from PhysCam.
 - Undo does not restore Named Views.
 - Viewports looking through a camera are not re-attached after undo.
-- Tested live on Rhino 8.37 for Mac: persistence and import/export, undo/redo, locked layers, helper hiding in camera views, Rhino Render framing and manual clipping.
+- Tested live on Rhino 8.37 for Mac: persistence and import/export, undo/redo, locked layers, helper hiding in camera views, Rhino Render framing and manual clipping; in 0.10: all five projections, the eye height lock (including through blocks), guides, overlay and 360° exports, layout details with clipping.
 - The Windows build has not yet been tested in Rhino (only Mac).
 - Rhino Render does not reproduce horizontal lens shift (the image renders about 1.3x wider at +15 % shift) or vertical shift on a pitched or rolled camera (it renders inverted). PhysCam warns in these cases. See "Rendering with Rhino Render".
 - Rhino Render frames are larger than the viewport when the viewport aspect is far from the output aspect; resize the viewport toward the output aspect.
@@ -211,7 +258,7 @@ software.
 **Citing PhysCam.** See [`CITATION.cff`](CITATION.cff), or *Cite this repository* on the
 GitHub page.
 
-**Acknowledgements.** Rhinoceros® is a registered trademark of Robert McNeel & Associates;
+**Acknowledgements.** The oblique preview follows the approach of [Obliq](https://github.com/criticalsoftware-lab/obliq) by Critical Software Lab (MIT License): a shear pushed onto the display pipeline's model transform. Rhinoceros® is a registered trademark of Robert McNeel & Associates;
 PhysCam is not affiliated with or endorsed by McNeel.
 
 ## License

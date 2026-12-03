@@ -58,7 +58,15 @@ namespace PhysCam.Rendering
             RhinoDoc doc = store.Document;
             if (doc == null || view == null) return result.Fail("No active view.");
 
-            if (!ViewportService.LookThrough(store, view, record))
+            var page = view as RhinoPageView;
+            if (page != null)
+            {
+                // A layout: the camera goes into a perspective or parallel detail, never onto the page itself.
+                string message;
+                if (!ViewportService.LookThroughDetail(store, page, ViewportService.TargetDetail(page), record, out message))
+                    return result.Fail(message);
+            }
+            else if (!ViewportService.LookThrough(store, view, record))
                 return result.Fail("Rhino did not accept the camera projection for this view.");
 
             if (store.ApplyOutputToRenderSettings)

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.10.0-beta — 2026-12-03
+
+- **Projection switch** (like Blender's camera type): Perspective, Two-point perspective
+  (auto-verticals), Orthographic (ortho width), Oblique (cavalier, cabinet, plan oblique;
+  live viewport preview, following Obliq's approach) and Equirectangular (360°).
+- **Eye height** above the world or the ground below the camera (blocks included), with a
+  lock that keeps it while the camera moves; a camera moved onto a platform steps up.
+  `PhysCamHeight`.
+- **Composition guides**: thirds, centre mark and horizon in camera views.
+- **Overlay PNG**: guides, frame border and camera info as a transparent PNG of the output
+  size. `PhysCamCaptureOverlay`.
+- **360° panorama**: equirectangular PNG stitched from six viewport captures.
+  `PhysCamCapture360`.
+- **Layout details**: look through a camera in a perspective or parallel detail, with safe
+  frame, guides and clipping.
+- `PhysCamProjection`; Match View / New from a parallel view gives an orthographic camera.
+- Fixed: camera frustums were drawn on the paper of layout pages.
+- Verified on Rhino 8.37 for Mac; Rhino 7 is not supported (see README).
+
 ## 0.9.0-beta — 2026-11-14
 
 First public beta of **PhysCam**, a Rhino 8 plug-in that adds persistent physical cameras

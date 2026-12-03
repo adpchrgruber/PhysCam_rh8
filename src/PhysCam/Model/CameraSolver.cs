@@ -17,8 +17,17 @@ namespace PhysCam.Model
         /// <summary>Effective lens shift on the film plane (mm), including auto-vertical compensation.</summary>
         public double ShiftXmm, ShiftYmm;
 
-        /// <summary>Output frame edges as tangents (at unit distance along Forward). Asymmetric when shifted.</summary>
+        /// <summary>
+        /// Output frame edges. Perspective: tangents (at unit distance along Forward), asymmetric when shifted.
+        /// Parallel (<see cref="IsParallel"/>): offsets from the optical axis in model units.
+        /// </summary>
         public double TanLeft, TanRight, TanBottom, TanTop;
+
+        public ProjectionMode Projection;
+        /// <summary>Orthographic or Oblique: the frame is the same size at every distance.</summary>
+        public bool IsParallel;
+        /// <summary>Oblique only: the image offset per unit of depth beyond the target plane (frame right / up components).</summary>
+        public Vector3d ObliqueStep;
 
         public double HorizontalFovDegrees, VerticalFovDegrees;
         public bool AutoVerticalApplied;
@@ -52,6 +61,11 @@ namespace PhysCam.Model
         {
             get
             {
+                if (Projection == ProjectionMode.Oblique)
+                    return "Oblique is a viewport preview (like Obliq): Rhino Render renders the plain orthographic view. Use ViewCaptureToFile for oblique images.";
+                if (Projection == ProjectionMode.Equirectangular)
+                    return "Equirectangular: looking through shows a perspective view for aiming. Use PhysCamCapture360 for the panorama.";
+                if (IsParallel) return null;
                 if (Math.Abs(EffectiveShiftHPercent) > 1e-6)
                     return "Rhino Render does not reproduce horizontal lens shift (it renders a wider view). Other renderers may.";
                 if (Math.Abs(EffectiveShiftVPercent) > 1e-6 && !IsLevel)
@@ -65,6 +79,7 @@ namespace PhysCam.Model
             return new FramePose
             {
                 IsValid = true,
+                Parallel = IsParallel,
                 Location = Location,
                 Direction = Forward,
                 Up = Up,
@@ -84,9 +99,31 @@ namespace PhysCam.Model
             };
         }
 
+        /// <summary>Point of the frame at (tanX, tanY) at <paramref name="distance"/> along Forward. For parallel projections x / y are model-unit offsets.</summary>
         public Point3d PointAt(double tanX, double tanY, double distance)
         {
+            if (IsParallel) return Location + Forward * distance + Right * tanX + Up * tanY;
             return Location + (Forward + Right * tanX + Up * tanY) * distance;
+        }
+
+        /// <summary>
+        /// Oblique shear as a matrix (row-major 4x4): p' = p + ObliqueStep-vector * ((p - Location) . Forward - TargetDistance).
+        /// The target plane stays in place; depth beyond it is drawn along the oblique angle. Identity for other projections.
+        /// </summary>
+        public Transform ObliqueShear()
+        {
+            Transform t = Transform.Identity;
+            if (Projection != ProjectionMode.Oblique) return t;
+            Vector3d w = Right * ObliqueStep.X + Up * ObliqueStep.Y;
+            double refDepth = (Location.X * Forward.X + Location.Y * Forward.Y + Location.Z * Forward.Z) + TargetDistance;
+            double[] wv = { w.X, w.Y, w.Z };
+            double[] fv = { Forward.X, Forward.Y, Forward.Z };
+            for (int i = 0; i < 3; i++)
+            {
+                for (int j = 0; j < 3; j++) t[i, j] = (i == j ? 1.0 : 0.0) + wv[i] * fv[j];
+                t[i, 3] = -wv[i] * refDepth;
+            }
+            return t;
         }
 
         /// <summary>
@@ -265,6 +302,26 @@ namespace PhysCam.Model
             if (!Unit(ref upAxis)) upAxis = new Vector3d(0, 0, 1);
             s.UpAxis = upAxis;
             s.ShiftXmm = sx; s.ShiftYmm = sy;
+            s.Projection = r.Projection;
+            s.IsParallel = r.IsParallel;
+            s.HorizontalFovDegrees = FovDegrees(s.GateWidth, s.FocalLength);   // the lens' FOV, also kept for parallel projections
+            s.VerticalFovDegrees = FovDegrees(s.GateHeight, s.FocalLength);
+            if (s.IsParallel)
+            {
+                // Frame of OrthoWidth model units at every distance; shift as a fraction of the frame, like perspective.
+                double w = r.OrthoWidth, h = r.OrthoWidth / r.OutputAspect;
+                double ox = r.ShiftHPercent / 100.0 * w, oy = r.ShiftVPercent / 100.0 * h;
+                s.TanLeft = ox - w / 2.0; s.TanRight = ox + w / 2.0;
+                s.TanBottom = oy - h / 2.0; s.TanTop = oy + h / 2.0;
+                s.ShiftXmm = r.ShiftHPercent / 100.0 * s.GateWidth;
+                s.ShiftYmm = r.ShiftVPercent / 100.0 * s.GateHeight;
+                if (r.Projection == ProjectionMode.Oblique)
+                {
+                    double a = r.ObliqueAngle * Math.PI / 180.0;
+                    s.ObliqueStep = new Vector3d(Math.Cos(a) * r.ObliqueDepth, Math.Sin(a) * r.ObliqueDepth, 0);
+                }
+                return s;
+            }
             s.TanLeft = (sx - s.GateWidth / 2.0) / s.FocalLength;
             s.TanRight = (sx + s.GateWidth / 2.0) / s.FocalLength;
             s.TanBottom = (sy - s.GateHeight / 2.0) / s.FocalLength;
@@ -292,6 +349,18 @@ namespace PhysCam.Model
 
             r.Position = pose.Location;
             r.Target = pose.Location + dir * targetDistance;
+            if (pose.Parallel)
+            {
+                // Orthographic pose: frame width and shift in model units; keep Oblique if the record already is.
+                if (!r.IsParallel) r.Projection = ProjectionMode.Orthographic;
+                r.OrthoWidth = w;
+                r.ShiftHPercent = Snap(100.0 * ((pose.Left + pose.Right) / 2.0) / w);
+                r.ShiftVPercent = Snap(100.0 * ((pose.Bottom + pose.Top) / 2.0) / h);
+                r.RollDegrees = RollFromUp(dir, r.UpVector, pose.Up);
+                r.Sanitize();
+                return;
+            }
+            if (r.IsParallel) r.Projection = ProjectionMode.Perspective;
             r.FocalLength = gw / w;
             r.ShiftHPercent = Snap(100.0 * ((pose.Left + pose.Right) / 2.0) / w);
             r.ShiftVPercent = Snap(100.0 * ((pose.Bottom + pose.Top) / 2.0) / h);

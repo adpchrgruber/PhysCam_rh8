@@ -2,16 +2,17 @@ cff-version: 1.2.0
 message: "If you use PhysCam, please cite it as below. It was co-created with generative AI; see the README's 'Credits and AI disclosure'."
 type: software
 title: "PhysCam: persistent physical cameras for Rhino 8"
-version: 0.9.0-beta
-date-released: 2026-11-14
+version: 0.10.0-beta
+date-released: 2026-12-03
 authors:
   - alias: adpchrgruber
 license: MIT
 repository-code: "https://github.com/adpchrgruber/PhysCam_rh8"
 abstract: >-
   Rhino 8 plug-in that adds persistent physical / architectural cameras next to Rhino's
-  Named Views: focal length, sensor and gate fit, lens shift, auto-verticals (two-point
-  perspective), manual near/far clipping and a render frame that matches Rhino Render.
+  Named Views: focal length, sensor and gate fit, lens shift, perspective, two-point,
+  orthographic, oblique and 360-degree projections, eye height, composition guides,
+  manual near/far clipping, layout details and a render frame that matches Rhino Render.
   Developed with generative AI assistance (Claude Opus 5.5 in Claude Code, Anthropic),
   directed, reviewed and tested by the author.
 keywords:

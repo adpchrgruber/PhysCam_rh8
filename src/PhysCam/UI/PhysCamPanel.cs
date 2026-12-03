@@ -59,6 +59,27 @@ namespace PhysCam.UI
         CheckBox _showFrustums, _showClipPlanes, _showSafeFrame, _navEdits, _applyOutput, _glyphAuto;
         NumericStepper _glyphSize;
         Slider _glyphSlider;
+        DropDown _projection, _heightRef, _obliquePreset;
+        NumericStepper _orthoWidth, _oblAngle, _oblDepth, _height;
+        CheckBox _guideThirds, _guideCentre, _guideHorizon;
+        Label _heightLabel;
+        readonly List<Control> _perspectiveOnly = new List<Control>();
+        readonly List<Control> _parallelOnly = new List<Control>();
+        readonly List<Control> _obliqueOnly = new List<Control>();
+
+        static readonly ProjectionMode[] ProjectionModes =
+        {
+            ProjectionMode.Perspective, ProjectionMode.TwoPointPerspective, ProjectionMode.Orthographic,
+            ProjectionMode.Oblique, ProjectionMode.Equirectangular,
+        };
+        static readonly string[] ProjectionNames =
+        {
+            "Perspective", "Two-point perspective", "Orthographic", "Oblique", "Equirectangular (360\u00B0)",
+        };
+        /// <summary>Oblique presets: name, angle (direction of depth away from the camera), depth factor.</summary>
+        static readonly string[] ObliqueNames = { "Custom", "Cavalier (45\u00B0, 1)", "Cabinet (45\u00B0, 0.5)", "Plan oblique (270\u00B0, 1)" };
+        static readonly double[] ObliqueAngles = { 0, 45, 45, 270 };
+        static readonly double[] ObliqueDepths = { 0, 1, 0.5, 1 };
 
         /// <summary>Glyph size slider range as factors of <see cref="CameraStore.AutomaticGlyphSize"/> (logarithmic).</summary>
         const double GlyphMinFactor = 0.05, GlyphMaxFactor = 20.0;
@@ -381,6 +402,7 @@ namespace PhysCam.UI
                 r => CameraSolver.Solve(r).HorizontalFovDegrees,
                 (r, v) => { double gw, gh; CameraSolver.EffectiveGate(r, out gw, out gh); r.FocalLength = CameraSolver.FocalFromFov(gw, v); }, true);
             _fovH.ToolTip = "Horizontal field of view. Editing it changes the focal length.";
+            _perspectiveOnly.Add(_focal); _perspectiveOnly.Add(_fovH);
             _fovLabel = Info();
 
             NumericStepper shiftH = Num(-300, 300, 2, 1, r => r.ShiftHPercent, (r, v) => r.ShiftHPercent = v, false);
@@ -388,10 +410,83 @@ namespace PhysCam.UI
             shiftH.ToolTip = "Horizontal lens shift in % of the frame width. The frustum becomes asymmetric; the camera does not rotate.";
             shiftV.ToolTip = "Vertical lens shift in % of the frame height. The frustum becomes asymmetric; the camera does not rotate.";
 
-            CheckBox autoVertical = Check("Auto verticals (two-point perspective)",
-                "Levels the camera so world-vertical lines stay vertical, and adds the vertical lens shift needed to keep the framing.\nThis is a lens SHIFT, not an optical tilt: the focus plane is not tilted.",
-                r => r.AutoVertical, (r, v) => r.AutoVertical = v);
+            // Auto-verticals is the "Two-point perspective" projection (see the Projection dropdown below).
             _effectiveLabel = Info();
+
+            // ---- projection
+            _projection = new DropDown { ToolTip = "Perspective: pinhole camera, lens shift gives an asymmetric frustum.\nTwo-point perspective: levelled camera, verticals stay vertical (auto-verticals; a lens shift keeps the framing).\nOrthographic: parallel projection, Ortho width model units wide.\nOblique: parallel projection onto the film plane with depth drawn at an angle (cavalier, cabinet, plan oblique). A viewport preview: the geometry is not changed and Rhino Render shows the orthographic view.\nEquirectangular: a 360\u00B0 panorama from the camera position, written by \"360\u00B0 PNG\" / PhysCamCapture360. Looking through shows a perspective view for aiming." };
+            foreach (string n in ProjectionNames) _projection.Items.Add(n);
+            _projection.SelectedIndexChanged += (s, e) =>
+            {
+                if (_loading) return;
+                CameraRecord r = Current;
+                int i = _projection.SelectedIndex;
+                if (r == null || i < 0) return;
+                CameraController.SetProjection(r, ProjectionModes[i]);
+                CommitEdit(r, true);
+            };
+            _loaders.Add(r => _projection.SelectedIndex = Array.IndexOf(ProjectionModes, r.Projection));
+            _cameraControls.Add(_projection);
+
+            _orthoWidth = Num(1e-6, 1e12, 3, 1, r => r.OrthoWidth, (r, v) => r.OrthoWidth = v, false);
+            _orthoWidth.ToolTip = "Width of the frame in model units (orthographic and oblique), like Blender's orthographic scale.";
+            _parallelOnly.Add(_orthoWidth);
+            _oblAngle = Num(-360, 360, 1, 5, r => r.ObliqueAngle, (r, v) => r.ObliqueAngle = v, true);
+            _oblAngle.ToolTip = "Direction, in degrees counter-clockwise from the frame's right edge, in which depth away from the camera is drawn.";
+            _oblDepth = Num(0, 10, 2, 0.05, r => r.ObliqueDepth, (r, v) => r.ObliqueDepth = v, true);
+            _oblDepth.ToolTip = "Drawn length of one unit of depth: 1 = cavalier, 0.5 = cabinet.";
+            _obliqueOnly.Add(_oblAngle); _obliqueOnly.Add(_oblDepth);
+            _obliquePreset = new DropDown { ToolTip = "Common oblique projections. Plan oblique (military): aim the camera straight down; depth (downwards) is drawn towards the bottom." };
+            foreach (string n in ObliqueNames) _obliquePreset.Items.Add(n);
+            _obliquePreset.SelectedIndexChanged += (s, e) =>
+            {
+                if (_loading) return;
+                CameraRecord r = Current;
+                int i = _obliquePreset.SelectedIndex;
+                if (r == null || i <= 0) return;
+                r.ObliqueAngle = ObliqueAngles[i];
+                r.ObliqueDepth = ObliqueDepths[i];
+                CommitEdit(r, true);
+            };
+            _loaders.Add(r =>
+            {
+                int match = 0;
+                for (int i = 1; i < ObliqueNames.Length; i++)
+                    if (Math.Abs(r.ObliqueAngle - ObliqueAngles[i]) < 1e-6 && Math.Abs(r.ObliqueDepth - ObliqueDepths[i]) < 1e-6) { match = i; break; }
+                _obliquePreset.SelectedIndex = match;
+            });
+            _cameraControls.Add(_obliquePreset);
+            _obliqueOnly.Add(_obliquePreset);
+
+            // ---- eye height
+            _height = new NumericStepper { MinValue = -1e9, MaxValue = 1e9, DecimalPlaces = 3, MaximumDecimalPlaces = 6, Increment = 0.1, Width = 56,
+                ToolTip = "Eye height above the reference, along the camera's up axis. Changing it moves camera and target together (the aim is kept)." };
+            _height.ValueChanged += (s, e) =>
+            {
+                if (_loading) return;
+                CameraRecord r = Current;
+                if (r == null) return;
+                CameraHeightService.SetHeight(Doc, r, _height.Value);
+                CommitEdit(r, true);
+            };
+            _cameraControls.Add(_height);
+            _heightRef = new DropDown { ToolTip = "World: height above the world plane (Z = 0).\nGround: height above the first visible object straight below the camera (floor, terrain, blocks included); World when nothing is below." };
+            _heightRef.Items.Add("above World"); _heightRef.Items.Add("above Ground");
+            _heightRef.SelectedIndexChanged += (s, e) =>
+            {
+                if (_loading) return;
+                CameraRecord r = Current;
+                if (r == null || _heightRef.SelectedIndex < 0) return;
+                r.HeightReference = (HeightReference)_heightRef.SelectedIndex;
+                HeightBase hb;
+                if (r.HeightLock) r.LockedHeight = CameraHeightService.HeightOf(Doc, r, out hb);   // no jump when switching
+                CommitEdit(r, true);
+            };
+            _loaders.Add(r => _heightRef.SelectedIndex = (int)r.HeightReference);
+            _cameraControls.Add(_heightRef);
+            CheckBox heightLock = Check("Lock eye height", "Keep the eye height whenever the camera changes: moving the glyph, editing the position, or navigating a camera view (with \"Viewport navigation moves the camera\"). With Ground the camera follows the floor or terrain below it.",
+                r => r.HeightLock, (r, v) => { r.HeightLock = v; HeightBase hb; if (v) r.LockedHeight = CameraHeightService.HeightOf(Doc, r, out hb); });
+            _heightLabel = Info();
 
             // ---- output
             _outW = Num(16, 65536, 0, 10, r => r.OutputWidth, (r, v) => SetOutput(r, (int)Math.Round(v), true), true);
@@ -467,6 +562,9 @@ namespace PhysCam.UI
             _showSafeFrame = DocCheck("Show safe frame in camera views", "Overlay the output frame in viewports that look through a PhysCam.", s => s.ShowSafeFrame, (s, v) => s.ShowSafeFrame = v);
             _navEdits = DocCheck("Viewport navigation moves the camera", "On: orbiting / panning a camera view moves the PhysCam (also when another view is restored into that viewport).\nOff: navigating just leaves the camera view; the camera is unchanged.", s => s.NavigationEditsCamera, (s, v) => s.NavigationEditsCamera = v);
             _applyOutput = DocCheck("Set render resolution on Look Through", "Write the camera's output size into Rhino's render settings when the camera is activated.", s => s.ApplyOutputToRenderSettings, (s, v) => s.ApplyOutputToRenderSettings = v);
+            _guideThirds = GuideCheck("Thirds", "Rule-of-thirds lines in camera views and the overlay PNG.", GuideSet.Thirds);
+            _guideCentre = GuideCheck("Centre", "Centre mark in camera views and the overlay PNG.", GuideSet.Centre);
+            _guideHorizon = GuideCheck("Horizon", "The horizon: where the eye-level plane meets the frame (perspective projections).", GuideSet.Horizon);
             _glyphAuto = new CheckBox { Text = "Auto", ToolTip = "Automatic glyph size (0.6 m in model units)." };
             _glyphAuto.CheckedChanged += (s, e) =>
             {
@@ -541,9 +639,13 @@ namespace PhysCam.UI
             row("Roll (deg)", roll);
             row("", rollSlider);
             full(_distanceLabel);
+            row("Eye height", Horizontal(_height, _heightRef));
+            full(heightLock);
+            full(_heightLabel);
             full(helpers);
 
             full(Header("Lens"));
+            row("Projection", _projection);
             row("Sensor", _preset);
             row("Size (mm)", Horizontal(_sensorW, _sensorH));
             row("Fit", _fit);
@@ -554,7 +656,9 @@ namespace PhysCam.UI
             row("Shift H / V %", Horizontal(shiftH, shiftV));
             row("Shift H", shiftHSlider);
             row("Shift V", shiftVSlider);
-            full(autoVertical);
+            row("Ortho width", _orthoWidth);
+            row("Oblique", Horizontal(_oblAngle, _oblDepth));
+            row("Preset", _obliquePreset);
             full(_effectiveLabel);
 
             full(Header("Output"));
@@ -587,7 +691,17 @@ namespace PhysCam.UI
             add(vray, vrayButtons);
             collapsed("V-Ray (experimental)", vray);
 
+            TableLayout export = section();
+            add(export, Info());
+            ((Label)export.Rows[0].Cells[0].Control).Text = "Overlay: guides, frame and camera info as a transparent PNG of the output size, to lay over a render.\n360\u00B0: an equirectangular panorama from the camera position, captured in the active viewport's display mode.";
+            add(export, Horizontal(
+                Btn("Overlay PNG...", "Save the overlay (composition guides, frame border, camera info band) as a transparent PNG", DoExportOverlay, true),
+                Btn("360\u00B0 PNG...", "Capture a 360 x 180 degree equirectangular panorama from the camera position", DoExport360, true)));
+            collapsed("Export images", export);
+
             TableLayout display = section();
+            add(display, Caption("Composition guides"));
+            add(display, Horizontal(_guideThirds, _guideCentre, _guideHorizon));
             add(display, _showFrustums);
             add(display, _showClipPlanes);
             add(display, _showSafeFrame);
@@ -617,6 +731,51 @@ namespace PhysCam.UI
                 r.OutputHeight = value;
                 if (r.LockAspect) r.OutputWidth = Math.Max(16, (int)Math.Round(value * aspect));
             }
+        }
+
+        CheckBox GuideCheck(string text, string tooltip, GuideSet flag)
+        {
+            var c = new CheckBox { Text = text, ToolTip = tooltip };
+            c.CheckedChanged += (s, e) =>
+            {
+                if (_loading || _store == null) return;
+                _store.Guides = c.Checked == true ? _store.Guides | flag : _store.Guides & ~flag;
+                RhinoDoc doc = Doc;
+                if (doc != null) { doc.Modified = true; doc.Views.Redraw(); }
+            };
+            return c;
+        }
+
+        string AskSavePath(string title, string fileName)
+        {
+            var dialog = new Eto.Forms.SaveFileDialog { Title = title, FileName = fileName };
+            dialog.Filters.Add(new FileFilter("PNG image", ".png"));
+            if (dialog.ShowDialog(this) != DialogResult.Ok || string.IsNullOrEmpty(dialog.FileName)) return null;
+            string path = dialog.FileName;
+            return path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? path : path + ".png";
+        }
+
+        void DoExportOverlay()
+        {
+            CameraRecord r = Current;
+            RhinoDoc doc = Doc;
+            if (r == null || doc == null) return;
+            string path = AskSavePath("Save camera overlay", r.Name + " overlay.png");
+            if (path == null) return;
+            ImageExports.WriteOverlay(doc, r, _store.Guides, true, true, path);
+            Say("Overlay saved: " + path);
+        }
+
+        void DoExport360()
+        {
+            CameraRecord r = Current;
+            RhinoDoc doc = Doc;
+            if (r == null || doc == null) return;
+            string path = AskSavePath("Save 360\u00B0 panorama", r.Name + " 360.png");
+            if (path == null) return;
+            string message;
+            if (ImageExports.WritePanorama(doc, doc.Views.ActiveView, r, 4096, path, out message)) Say("360\u00B0 panorama saved: " + path);
+            else Dialogs.ShowMessage(message, "PhysCam");
         }
 
         // ------------------------------------------------------------------ refresh
@@ -697,6 +856,9 @@ namespace PhysCam.UI
                 _showSafeFrame.Checked = _store.ShowSafeFrame;
                 _navEdits.Checked = _store.NavigationEditsCamera;
                 _applyOutput.Checked = _store.ApplyOutputToRenderSettings;
+                _guideThirds.Checked = (_store.Guides & GuideSet.Thirds) != 0;
+                _guideCentre.Checked = (_store.Guides & GuideSet.Centre) != 0;
+                _guideHorizon.Checked = (_store.Guides & GuideSet.Horizon) != 0;
             }
             finally { _loading = false; }
             SyncGlyphControls();
@@ -756,6 +918,22 @@ namespace PhysCam.UI
             else _effectiveLabel.Text = "";
             if (s.RhinoRenderLimitation != null)
                 _effectiveLabel.Text = (_effectiveLabel.Text.Length > 0 ? _effectiveLabel.Text + "\n" : "") + "\u26A0 " + s.RhinoRenderLimitation;
+            if (s.IsParallel)
+                _fovLabel.Text = "Parallel projection: frame " + (s.TanRight - s.TanLeft).ToString("0.###") + " x " + (s.TanTop - s.TanBottom).ToString("0.###") + " model units";
+            foreach (Control c in _perspectiveOnly) c.Enabled = !r.IsParallel;
+            foreach (Control c in _parallelOnly) c.Enabled = r.IsParallel;
+            foreach (Control c in _obliqueOnly) c.Enabled = r.Projection == ProjectionMode.Oblique;
+
+            HeightBase hb;
+            double height = CameraHeightService.HeightOf(doc, r, out hb);
+            _loading = true;
+            try { if (Math.Abs(_height.Value - height) > 1e-9) _height.Value = height; }
+            finally { _loading = false; }
+            _heightLabel.Text = r.HeightReference == HeightReference.Ground && hb.Used != HeightReference.Ground
+                ? "Nothing visible below the camera: measured from the world plane."
+                : hb.Used == HeightReference.Ground
+                    ? "Ground at level " + hb.Level.ToString("0.###") + (r.HeightLock ? "; locked at " + r.LockedHeight.ToString("0.###") : "")
+                    : (r.HeightLock ? "Locked at " + r.LockedHeight.ToString("0.###") : "");
             _aspectLabel.Text = "Aspect " + r.OutputAspect.ToString("0.000") + " : 1";
             _distanceLabel.Text = "Target distance " + r.TargetDistance.ToString("0.###");
 

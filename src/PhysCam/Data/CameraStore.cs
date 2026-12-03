@@ -32,6 +32,8 @@ namespace PhysCam.Data
         public bool NavigationEditsCamera;
         /// <summary>When true, activating a camera writes its output size into the document render settings.</summary>
         public bool ApplyOutputToRenderSettings = true;
+        /// <summary>Composition guides drawn in camera views and written by the overlay export.</summary>
+        public GuideSet Guides = GuideSet.None;
 
         /// <summary>Camera currently selected in the panel (runtime only).</summary>
         public Guid SelectedCameraId;
@@ -56,6 +58,7 @@ namespace PhysCam.Data
             ShowClippingPlanes = source.ShowClippingPlanes;
             NavigationEditsCamera = source.NavigationEditsCamera;
             ApplyOutputToRenderSettings = source.ApplyOutputToRenderSettings;
+            Guides = source.Guides;
             if (Find(SelectedCameraId) == null) SelectedCameraId = Guid.Empty;
         }
 
@@ -70,6 +73,7 @@ namespace PhysCam.Data
                 ShowClippingPlanes = ShowClippingPlanes,
                 NavigationEditsCamera = NavigationEditsCamera,
                 ApplyOutputToRenderSettings = ApplyOutputToRenderSettings,
+                Guides = Guides,
             };
             c._cameras.AddRange(cameras);
             return c;

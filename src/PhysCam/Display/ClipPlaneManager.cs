@@ -122,7 +122,7 @@ namespace PhysCam.Display
                 {
                     if (r.AutoClip) continue;
                     List<Guid> vps = ViewportService.ViewportsThrough(r.Id, doc.RuntimeSerialNumber)
-                        .Where(id => doc.Views.Any(v => v.ActiveViewport.Id == id)).ToList();
+                        .Where(id => ViewportService.IsLiveViewport(doc, id)).ToList();
                     if (vps.Count > 0) wanted[r.Id] = vps;
                 }
             }

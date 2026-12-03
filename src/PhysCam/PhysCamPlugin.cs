@@ -47,6 +47,7 @@ namespace PhysCam
 
             HelperManager.Attach();
             ClipPlaneManager.Attach();
+            CameraHeightService.Attach();
             _conduit = new PhysCamConduit { Enabled = true };
             RhinoDoc.CloseDocument += OnCloseDocument;
             RhinoDoc.EndOpenDocument += OnEndOpenDocument;

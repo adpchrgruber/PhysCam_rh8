@@ -22,12 +22,29 @@ namespace PhysCam
             RhinoDoc doc = store.Document;
             if (doc == null) return;
             r.Sanitize();
+            CameraHeightService.ApplyLock(doc, r);   // a locked eye height survives every edit (glyph moves, navigation, fields)
             HelperManager.SyncHelpers(store, r);
             ViewportService.RefreshCamera(store, r);
             ClipPlaneManager.Sync(doc, store);   // manual near / far clipping planes follow the camera at once
             doc.Modified = true;
             doc.Views.Redraw();
             if (raiseChanged) store.RaiseChanged();
+        }
+
+        /// <summary>
+        /// Switches the projection. Going from a perspective to a parallel projection keeps the framing: the ortho width
+        /// becomes the perspective frame's width at the target distance.
+        /// </summary>
+        public static void SetProjection(CameraRecord r, ProjectionMode mode)
+        {
+            if (mode == r.Projection) return;
+            if (!r.IsParallel && (mode == ProjectionMode.Orthographic || mode == ProjectionMode.Oblique))
+            {
+                SolvedCamera s = CameraSolver.Solve(r);
+                double w = (s.TanRight - s.TanLeft) * s.TargetDistance;
+                if (w > 0 && !double.IsInfinity(w)) r.OrthoWidth = w;
+            }
+            r.Projection = mode;
         }
 
         /// <summary>Copies the document render resolution into a new record.</summary>
@@ -125,7 +142,7 @@ namespace PhysCam
             bool hadAuto = r.AutoVertical;
             if (!ViewportService.ReadFromViewport(view.ActiveViewport, r))
             {
-                message = "The active view is a parallel projection; PhysCam cameras are perspective cameras.";
+                message = "The active view has no perspective or parallel projection to read.";
                 return false;
             }
             if (hadAuto && !r.AutoVertical) message = "Auto-vertical was switched off because the view is not level.";

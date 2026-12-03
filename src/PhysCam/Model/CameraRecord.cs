@@ -22,6 +22,21 @@ namespace PhysCam.Model
         Crop = 2,
     }
 
+    /// <summary>How a camera projects the scene (the "type" of a Blender camera, plus architectural modes).</summary>
+    public enum ProjectionMode
+    {
+        /// <summary>Pinhole perspective; lens shift gives an asymmetric frustum.</summary>
+        Perspective = 0,
+        /// <summary>Perspective with the camera levelled and verticals kept vertical (auto-verticals; lens shift keeps the framing).</summary>
+        TwoPointPerspective = 1,
+        /// <summary>Parallel projection along the view direction. The frame is <see cref="CameraRecord.OrthoWidth"/> model units wide.</summary>
+        Orthographic = 2,
+        /// <summary>Parallel projection onto the film plane with receding lines drawn at an angle (cavalier, cabinet, plan oblique). Viewport preview only.</summary>
+        Oblique = 3,
+        /// <summary>360 x 180 degree panorama from the camera position. Looking through shows a perspective view for aiming; PhysCamCapture360 writes the image.</summary>
+        Equirectangular = 4,
+    }
+
     public enum SyncState
     {
         NotLinked = 0,
@@ -67,7 +82,10 @@ namespace PhysCam.Model
         public Point3d Location;
         public Vector3d Direction;
         public Vector3d Up;
+        /// <summary>Frame edges: tangents for a perspective pose, model-unit offsets for a parallel one.</summary>
         public double Left, Right, Bottom, Top;
+        /// <summary>A parallel (orthographic) pose.</summary>
+        public bool Parallel;
 
         static double Len(Vector3d v) { return Math.Sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z); }
 
@@ -84,14 +102,23 @@ namespace PhysCam.Model
         /// </summary>
         public static bool Approximately(FramePose a, FramePose b, double locationTolerance = 0.0)
         {
-            if (!a.IsValid || !b.IsValid) return false;
+            if (!a.IsValid || !b.IsValid || a.Parallel != b.Parallel) return false;
             double tol = locationTolerance > 0 && !double.IsInfinity(locationTolerance) ? locationTolerance : DefaultLocationTolerance;
             double magnitude = Math.Max(Len(a.Location - Point3d.Origin), Len(b.Location - Point3d.Origin));
             tol = Math.Max(tol, 1e-12 * magnitude);
-            if (!(Len(a.Location - b.Location) <= tol)) return false;
+            Vector3d delta = a.Location - b.Location;
+            if (a.Parallel)
+            {
+                // A parallel view looks the same from anywhere along its axis, and Rhino moves a parallel camera back along
+                // it to keep the scene in front (verified in 8.37): compare only the offset across the view direction.
+                double along = delta.X * a.Direction.X + delta.Y * a.Direction.Y + delta.Z * a.Direction.Z;
+                delta = new Vector3d(delta.X - a.Direction.X * along, delta.Y - a.Direction.Y * along, delta.Z - a.Direction.Z * along);
+            }
+            if (!(Len(delta) <= tol)) return false;
             if (Len(a.Direction - b.Direction) > 1e-6) return false;
             if (Len(a.Up - b.Up) > 1e-6) return false;
-            const double t = 1e-6;
+            // Parallel frame edges are lengths: compare them relative to the frame size.
+            double t = a.Parallel ? 1e-6 * Math.Max(1.0, Math.Max(Math.Abs(a.Right - a.Left), Math.Abs(a.Top - a.Bottom))) : 1e-6;
             return Math.Abs(a.Left - b.Left) < t && Math.Abs(a.Right - b.Right) < t
                 && Math.Abs(a.Bottom - b.Bottom) < t && Math.Abs(a.Top - b.Top) < t;
         }
@@ -138,7 +165,38 @@ namespace PhysCam.Model
         /// <summary>Lens shift as a percentage of the effective frame width / height. Positive = right / up.</summary>
         public double ShiftHPercent;
         public double ShiftVPercent;
-        public bool AutoVertical;
+
+        // Projection
+        public ProjectionMode Projection = ProjectionMode.Perspective;
+        /// <summary>Frame width in model units for parallel projections (Orthographic, Oblique). Like Blender's ortho scale.</summary>
+        public double OrthoWidth = 10.0;
+        /// <summary>Oblique: direction (degrees, counter-clockwise from the frame's right) in which depth away from the camera is drawn.</summary>
+        public double ObliqueAngle = 45.0;
+        /// <summary>Oblique: drawn length of one unit of depth (1 = cavalier, 0.5 = cabinet).</summary>
+        public double ObliqueDepth = 0.5;
+
+        /// <summary>Auto-verticals, i.e. <see cref="ProjectionMode.TwoPointPerspective"/>. Setting it switches between that and plain perspective.</summary>
+        public bool AutoVertical
+        {
+            get { return Projection == ProjectionMode.TwoPointPerspective; }
+            set
+            {
+                if (value) Projection = ProjectionMode.TwoPointPerspective;
+                else if (Projection == ProjectionMode.TwoPointPerspective) Projection = ProjectionMode.Perspective;
+            }
+        }
+
+        /// <summary>True for the parallel projections (Orthographic, Oblique).</summary>
+        public bool IsParallel
+        {
+            get { return Projection == ProjectionMode.Orthographic || Projection == ProjectionMode.Oblique; }
+        }
+
+        // Eye height
+        public HeightReference HeightReference = HeightReference.World;
+        /// <summary>When set, every change keeps the eye height at <see cref="LockedHeight"/> above the reference.</summary>
+        public bool HeightLock;
+        public double LockedHeight = 1.6;
 
         // Output
         public int OutputWidth = 1920;
@@ -215,6 +273,12 @@ namespace PhysCam.Model
             ShiftVPercent = Clamp(ShiftVPercent, -300.0, 300.0);
             OutputWidth = Math.Max(16, Math.Min(65536, OutputWidth));
             OutputHeight = Math.Max(16, Math.Min(65536, OutputHeight));
+            if (!Enum.IsDefined(typeof(ProjectionMode), Projection)) Projection = ProjectionMode.Perspective;
+            if (!Enum.IsDefined(typeof(HeightReference), HeightReference)) HeightReference = HeightReference.World;
+            OrthoWidth = Clamp(OrthoWidth, 1e-6, 1e12);
+            ObliqueAngle = double.IsNaN(ObliqueAngle) || double.IsInfinity(ObliqueAngle) ? 45.0 : ObliqueAngle;
+            ObliqueDepth = Clamp(ObliqueDepth, 0.0, 10.0);
+            if (double.IsNaN(LockedHeight) || double.IsInfinity(LockedHeight)) { LockedHeight = 1.6; HeightLock = false; }
             if (!(NearClip > 0)) NearClip = 0.1;
             if (!(FarClip > NearClip)) FarClip = NearClip * 1000.0;
             if (!Finite(UpVector.X, UpVector.Y, UpVector.Z) || Math.Abs(UpVector.X) + Math.Abs(UpVector.Y) + Math.Abs(UpVector.Z) < 1e-12) UpVector = new Vector3d(0, 0, 1);
